@@ -22,7 +22,17 @@ export class MissionPlanner {
     const normalized = LanguageDetector.normalizeIntent(raw);
     const lower = raw.toLowerCase();
 
-    // 1. OpenAI Integration check
+    // 1. OpenRouter Integration check (Claude 3.5, GPT-4o, Llama 3, Gemini, etc.)
+    if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
+      try {
+        const routerPlan = await this.planWithOpenRouter(raw, language);
+        if (routerPlan) return routerPlan;
+      } catch (err: any) {
+        console.warn('OpenRouter planning notice, falling back to semantic planner:', err.message);
+      }
+    }
+
+    // 2. OpenAI Integration check
     if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() !== '') {
       try {
         const aiPlan = await this.planWithOpenAI(raw, language);
@@ -166,6 +176,86 @@ export class MissionPlanner {
       return 'Git';
     }
     return raw.replace(/(open|kholo|chalao|launch|run|karo|do)/gi, '').trim() || 'Visual Studio Code';
+  }
+
+  private async planWithOpenRouter(prompt: string, language: string): Promise<PlannedMissionDraft | null> {
+    const apiKey = process.env.OPENROUTER_API_KEY;
+    if (!apiKey) return null;
+    const model = process.env.OPENROUTER_MODEL || 'openrouter/auto';
+
+    const systemPrompt = `You are DeskPilot AI's Autonomous Mission Planning Engine for Windows 11.
+Decompose user requests into structured, executable, verified multi-step missions.
+Available Tools:
+- windows.discover_apps: Discover installed Windows apps (parameters: { forceRefresh?: boolean })
+- windows.launch_app: Launch and verify application window/process (parameters: { appNameOrPath: string, args?: string[] })
+- windows.list_processes: Query running processes (parameters: {})
+- windows.close_app: Terminate process gracefully (parameters: { processNameOrPid: string })
+- security.generate_secret: Generate cryptographic entropy and save to .env (parameters: { secretName: string, type?: "jwt"|"crypto_random"|"hex"|"base64", targetEnvFile?: string, allowOverwrite?: boolean })
+- developer.inspect_project: Safe read-only inspection of repository structure (parameters: { projectPath: string })
+
+Output ONLY valid raw JSON conforming to this schema (no markdown formatting, no code block backticks):
+{
+  "interpretedIntent": "string",
+  "expectedOutcome": "string",
+  "overallRiskLevel": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
+  "steps": [
+    {
+      "id": "step_1",
+      "title": "string",
+      "description": "string",
+      "toolId": "string",
+      "parameters": {},
+      "riskLevel": "LOW" | "MEDIUM" | "HIGH" | "CRITICAL",
+      "dependencies": []
+    }
+  ]
+}`;
+
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+
+    try {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://deskpilot.ai',
+          'X-Title': 'DeskPilot AI'
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: `User Goal (Language: ${language}): ${prompt}` }
+          ],
+          temperature: 0.1,
+          max_tokens: 1000
+        }),
+        signal: controller.signal
+      });
+
+      if (!res.ok) return null;
+      const data = (await res.json()) as any;
+      let content = data.choices?.[0]?.message?.content?.trim();
+      if (!content) return null;
+
+      if (content.startsWith('```json')) {
+        content = content.replace(/^```json\s*/, '').replace(/\s*```$/, '');
+      } else if (content.startsWith('```')) {
+        content = content.replace(/^```\s*/, '').replace(/\s*```$/, '');
+      }
+
+      const parsed = JSON.parse(content);
+      if (parsed.interpretedIntent && Array.isArray(parsed.steps) && parsed.steps.length > 0) {
+        return parsed as PlannedMissionDraft;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   private async planWithOpenAI(prompt: string, language: string): Promise<PlannedMissionDraft | null> {
