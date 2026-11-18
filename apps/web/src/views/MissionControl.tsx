@@ -1,0 +1,317 @@
+import React, { useState } from 'react';
+import {
+  Rocket,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  XCircle,
+  Play,
+  RotateCcw,
+  Shield,
+  FileCheck,
+  ChevronRight,
+  Terminal
+} from 'lucide-react';
+import { Mission, MissionStep } from '@deskpilot/shared-types';
+
+interface MissionControlProps {
+  missions: Mission[];
+  selectedMission: Mission | null;
+  onSelectMission: (m: Mission) => void;
+  onRunMission: (id: string) => Promise<void>;
+  onCancelMission: (id: string) => Promise<void>;
+  onApproveStep: (missionId: string, stepId: string) => Promise<void>;
+  onRejectStep: (missionId: string, stepId: string) => Promise<void>;
+}
+
+export const MissionControl: React.FC<MissionControlProps> = ({
+  missions,
+  selectedMission,
+  onSelectMission,
+  onRunMission,
+  onCancelMission,
+  onApproveStep,
+  onRejectStep
+}) => {
+  const current = selectedMission || missions[0] || null;
+  const [activeTab, setActiveTab] = useState<'timeline' | 'evidence' | 'logs'>('timeline');
+
+  return (
+    <div className="flex-1 flex overflow-hidden">
+      {/* Left Column: Mission Directory */}
+      <div className="w-80 border-r border-border bg-surface/40 flex flex-col">
+        <div className="p-4 border-b border-border flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-gray-200 uppercase tracking-wider flex items-center gap-2">
+            <Rocket className="w-3.5 h-3.5 text-accent-cyan" />
+            <span>Missions ({missions.length})</span>
+          </h3>
+        </div>
+
+        <div className="flex-1 overflow-y-auto divide-y divide-border/30">
+          {missions.map((m) => {
+            const isSelected = current?.id === m.id;
+            return (
+              <div
+                key={m.id}
+                onClick={() => onSelectMission(m)}
+                className={`p-3.5 cursor-pointer transition select-none ${
+                  isSelected ? 'bg-surface-elevated border-l-2 border-accent-violet' : 'hover:bg-surface-elevated/50'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <span
+                    className={`text-[9px] font-mono px-1.5 py-0.5 rounded uppercase border ${
+                      m.status === 'completed'
+                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                        : m.status === 'awaiting_approval'
+                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/30 animate-pulse'
+                        : m.status === 'failed'
+                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                        : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
+                    }`}
+                  >
+                    {m.status}
+                  </span>
+                  <span className="text-[10px] text-gray-500">
+                    {new Date(m.createdAt).toLocaleTimeString()}
+                  </span>
+                </div>
+                <p className="text-xs font-medium text-gray-200 truncate">{m.userPrompt}</p>
+                <p className="text-[11px] text-gray-400 truncate mt-0.5">{m.interpretedIntent}</p>
+              </div>
+            );
+          })}
+
+          {missions.length === 0 && (
+            <div className="p-6 text-center text-xs text-gray-500">
+              No missions found.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Right Column: Mission Detail View */}
+      {current ? (
+        <div className="flex-1 flex flex-col overflow-y-auto bg-background/50">
+          {/* Header Banner */}
+          <div className="p-6 border-b border-border bg-surface/30 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-mono text-gray-500 uppercase">{current.id}</span>
+                <h2 className="text-lg font-semibold text-white mt-0.5">{current.userPrompt}</h2>
+                <p className="text-xs text-gray-400 mt-1">{current.interpretedIntent}</p>
+              </div>
+
+              {/* Action Buttons */}
+              <div className="flex items-center gap-2">
+                {current.status !== 'completed' && current.status !== 'cancelled' && (
+                  <button
+                    onClick={() => onCancelMission(current.id)}
+                    className="px-3 py-1.5 rounded-lg bg-surface hover:bg-rose-950/40 border border-border hover:border-rose-800 text-xs text-rose-300 transition"
+                  >
+                    Cancel Mission
+                  </button>
+                )}
+
+                {(current.status === 'planning' || current.status === 'failed') && (
+                  <button
+                    onClick={() => onRunMission(current.id)}
+                    className="px-4 py-1.5 rounded-lg bg-accent-violet hover:bg-violet-600 text-xs font-medium text-white flex items-center gap-1.5 transition"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>Execute Mission</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Expected Outcome Pill */}
+            <div className="p-3 rounded-lg bg-surface-elevated/70 border border-border text-xs flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-accent-cyan flex-shrink-0" />
+              <span className="text-gray-300">
+                <strong className="text-white">Expected Outcome:</strong> {current.expectedOutcome}
+              </span>
+            </div>
+
+            {/* View Tabs */}
+            <div className="flex gap-2 pt-2 border-t border-border/40">
+              <button
+                onClick={() => setActiveTab('timeline')}
+                className={`px-3 py-1 text-xs rounded-md font-medium transition ${
+                  activeTab === 'timeline' ? 'bg-accent-violet/20 text-accent-violet' : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                Execution Steps ({current.steps.length})
+              </button>
+              <button
+                onClick={() => setActiveTab('evidence')}
+                className={`px-3 py-1 text-xs rounded-md font-medium transition ${
+                  activeTab === 'evidence' ? 'bg-accent-violet/20 text-accent-violet' : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                Proof of Work Evidence
+              </button>
+              <button
+                onClick={() => setActiveTab('logs')}
+                className={`px-3 py-1 text-xs rounded-md font-medium transition ${
+                  activeTab === 'logs' ? 'bg-accent-violet/20 text-accent-violet' : 'text-gray-400 hover:text-gray-200'
+                }`}
+              >
+                Sanitized Logs
+              </button>
+            </div>
+          </div>
+
+          {/* Tab Content */}
+          <div className="flex-1 p-6">
+            {activeTab === 'timeline' && (
+              <div className="space-y-4 max-w-4xl">
+                {current.steps.map((step, idx) => (
+                  <div
+                    key={step.id}
+                    className={`p-4 rounded-xl border transition ${
+                      step.status === 'awaiting_approval'
+                        ? 'bg-amber-950/20 border-amber-500/50 shadow-lg shadow-amber-500/10'
+                        : step.status === 'completed'
+                        ? 'bg-surface/50 border-border/80'
+                        : step.status === 'running'
+                        ? 'bg-surface-elevated border-cyan-500/50 animate-pulse'
+                        : 'bg-surface/20 border-border/40 opacity-70'
+                    }`}
+                  >
+                    <div className="flex items-start justify-between">
+                      <div className="flex items-start gap-3">
+                        <span className="w-6 h-6 rounded-full bg-surface-elevated border border-border flex items-center justify-center text-[10px] font-mono text-gray-400">
+                          {idx + 1}
+                        </span>
+                        <div>
+                          <h4 className="text-xs font-semibold text-white flex items-center gap-2">
+                            <span>{step.title}</span>
+                            <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-surface border border-border text-gray-400">
+                              {step.toolId}
+                            </span>
+                            <span
+                              className={`text-[9px] font-mono px-1 py-0.2 rounded uppercase ${
+                                step.riskLevel === 'CRITICAL' || step.riskLevel === 'HIGH'
+                                  ? 'bg-rose-950/70 text-rose-300 border border-rose-800'
+                                  : step.riskLevel === 'MEDIUM'
+                                  ? 'bg-amber-950/70 text-amber-300 border border-amber-800'
+                                  : 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
+                              }`}
+                            >
+                              {step.riskLevel} Risk
+                            </span>
+                          </h4>
+                          <p className="text-xs text-gray-400 mt-1">{step.description}</p>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full uppercase border ${
+                          step.status === 'completed'
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                            : step.status === 'awaiting_approval'
+                            ? 'bg-amber-500/20 text-amber-300 border-amber-500/50'
+                            : step.status === 'failed'
+                            ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
+                            : 'bg-gray-800 text-gray-400 border-gray-700'
+                        }`}
+                      >
+                        {step.status}
+                      </span>
+                    </div>
+
+                    {/* Approval Action Box */}
+                    {step.status === 'awaiting_approval' && (
+                      <div className="mt-4 p-3.5 rounded-lg bg-amber-950/30 border border-amber-500/40 flex items-center justify-between">
+                        <div className="flex items-center gap-2 text-xs text-amber-200">
+                          <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                          <span>This action requires explicit user authorization before execution.</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            onClick={() => onRejectStep(current.id, step.id)}
+                            className="px-3 py-1 rounded bg-surface hover:bg-rose-950/50 border border-border text-xs text-rose-300 transition"
+                          >
+                            Deny
+                          </button>
+                          <button
+                            onClick={() => onApproveStep(current.id, step.id)}
+                            className="px-4 py-1 rounded bg-amber-500 hover:bg-amber-400 text-xs font-semibold text-black transition"
+                          >
+                            Approve Action
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Step Output / Verification Result */}
+                    {step.result && (
+                      <div className="mt-3 p-3 rounded-lg bg-black/40 border border-border/40 font-mono text-[11px] text-gray-300 space-y-1">
+                        <div className="flex items-center justify-between text-[10px] text-gray-500 border-b border-border/30 pb-1">
+                          <span>Verified: {step.result.verified ? 'YES' : 'NO'}</span>
+                          <span>Execution time: {step.result.executionTimeMs}ms</span>
+                        </div>
+                        <pre className="text-gray-300 whitespace-pre-wrap">
+                          {JSON.stringify(step.result.output, null, 2)}
+                        </pre>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {activeTab === 'evidence' && (
+              <div className="glass-panel p-5 rounded-xl space-y-4 max-w-4xl">
+                <h3 className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+                  <FileCheck className="w-4 h-4 text-emerald-400" />
+                  <span>Execution Evidence & Verification Report</span>
+                </h3>
+
+                <div className="space-y-3 font-mono text-xs">
+                  <div className="p-3 rounded-lg bg-surface-elevated border border-border">
+                    <p className="text-gray-400 text-[10px]">VERIFIED TOOLS CALLED:</p>
+                    <p className="text-cyan-400 mt-1">{current.evidence?.toolsCalled.join(', ') || 'None'}</p>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-surface-elevated border border-border">
+                    <p className="text-gray-400 text-[10px]">VERIFICATION DETAILS:</p>
+                    <pre className="text-gray-200 mt-1 whitespace-pre-wrap">
+                      {JSON.stringify(current.evidence?.verificationDetails, null, 2)}
+                    </pre>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'logs' && (
+              <div className="glass-panel p-5 rounded-xl space-y-3 max-w-4xl">
+                <div className="flex items-center justify-between text-xs text-gray-400 border-b border-border/50 pb-2">
+                  <span className="flex items-center gap-2 font-mono">
+                    <Terminal className="w-3.5 h-3.5 text-accent-cyan" />
+                    <span>Audit Trail Log</span>
+                  </span>
+                  <span className="text-[10px] text-emerald-400">Secrets Redacted</span>
+                </div>
+
+                <div className="font-mono text-[11px] text-gray-300 space-y-1 max-h-96 overflow-y-auto">
+                  {current.evidence?.actionLog.map((log, idx) => (
+                    <div key={idx} className="py-0.5 flex gap-2">
+                      <span className="text-gray-600">[{idx + 1}]</span>
+                      <span>{log}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 flex items-center justify-center text-xs text-gray-500">
+          Select or create a mission to view execution timeline.
+        </div>
+      )}
+    </div>
+  );
+};

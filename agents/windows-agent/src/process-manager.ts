@@ -1,0 +1,125 @@
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+import { ProcessInfo } from '@deskpilot/shared-types';
+
+const execAsync = promisify(exec);
+
+export class WindowsProcessManager {
+  public async listRunningProcesses(): Promise<ProcessInfo[]> {
+    try {
+      const psScript = `
+        Get-Process | Where-Object { $_.MainWindowTitle } |
+          Select-Object Id, ProcessName, MainWindowTitle, Path, WorkingSet64 |
+          ConvertTo-Json -Compress
+      `;
+
+      const { stdout } = await execAsync(`powershell -NoProfile -Command "${psScript.replace(/\n/g, ' ')}"`);
+      if (!stdout || stdout.trim() === '') return [];
+
+      const raw = JSON.parse(stdout);
+      const items = Array.isArray(raw) ? raw : [raw];
+
+      return items.map((item) => ({
+        pid: item.Id,
+        name: item.ProcessName,
+        executablePath: item.Path || undefined,
+        windowTitle: item.MainWindowTitle || undefined,
+        memoryMb: item.WorkingSet64 ? Math.round(item.WorkingSet64 / (1024 * 1024)) : undefined,
+        startedAt: new Date().toISOString()
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  public async isProcessRunning(
+    processNameOrPath: string,
+    targetPid?: number
+  ): Promise<{ running: boolean; pid?: number; windowTitle?: string }> {
+    // 1. If PID is known, check Node signal 0 first (fastest and most reliable)
+    if (targetPid && targetPid > 0) {
+      try {
+        process.kill(targetPid, 0);
+        return {
+          running: true,
+          pid: targetPid,
+          windowTitle: `${processNameOrPath} (PID: ${targetPid})`
+        };
+      } catch {
+        // Not running under this PID, fallback to name search
+      }
+    }
+
+    const rawClean = processNameOrPath
+      .replace(/\.exe$/i, '')
+      .replace(/\.cmd$/i, '')
+      .replace(/\.lnk$/i, '')
+      .split(/[\\/]/)
+      .pop() || processNameOrPath;
+
+    const candidates: string[] = [rawClean];
+    const lower = rawClean.toLowerCase();
+    if (lower.includes('code') || lower.includes('visual studio')) {
+      candidates.unshift('Code');
+    } else if (lower.includes('notepad')) {
+      candidates.unshift('notepad');
+    } else if (lower.includes('terminal') || lower.includes('wt')) {
+      candidates.unshift('WindowsTerminal', 'wt');
+    }
+
+    for (const name of candidates) {
+      const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '');
+      if (!safeName) continue;
+
+      try {
+        const { stdout } = await execAsync(`tasklist /FI "IMAGENAME eq ${safeName}.exe" /FO CSV /NH`);
+        if (stdout && stdout.toLowerCase().includes(safeName.toLowerCase())) {
+          // Parse CSV: "Code.exe","27364","Console","1","24,596 K"
+          const match = stdout.match(/"([^"]+)","(\d+)"/);
+          const foundPid = match && match[2] ? parseInt(match[2], 10) : undefined;
+          return {
+            running: true,
+            pid: foundPid || targetPid,
+            windowTitle: `${safeName} Active Window`
+          };
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    return { running: false };
+  }
+
+  public async focusWindow(pid: number): Promise<boolean> {
+    try {
+      const psScript = `
+        $sig = @'
+          [DllImport("user32.dll")]
+          public static extern bool SetForegroundWindow(IntPtr hWnd);
+          [DllImport("user32.dll")]
+          public static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+'@
+        Add-Type -MemberDefinition $sig -Name Win32Utils -Namespace DeskPilot
+        $p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue
+        if ($p -and $p.MainWindowHandle -ne 0) {
+          [DeskPilot.Win32Utils]::ShowWindowAsync($p.MainWindowHandle, 9)
+          [DeskPilot.Win32Utils]::SetForegroundWindow($p.MainWindowHandle)
+        }
+      `;
+      await execAsync(`powershell -NoProfile -Command "${psScript.replace(/\n/g, ' ')}"`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public async closeProcess(pid: number): Promise<boolean> {
+    try {
+      await execAsync(`powershell -NoProfile -Command "Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue"`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
