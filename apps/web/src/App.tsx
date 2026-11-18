@@ -45,7 +45,11 @@ export const App: React.FC = () => {
     const connectWs = () => {
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        const wsUrl = `${protocol}//${window.location.host}/ws`;
+        // Connect directly to backend on port 4000 in dev mode to bypass proxy socket resets
+        const wsHost = window.location.port === '5173'
+          ? `${window.location.hostname}:4000`
+          : window.location.host;
+        const wsUrl = `${protocol}//${wsHost}/ws`;
         ws = new WebSocket(wsUrl);
 
         ws.onopen = () => {

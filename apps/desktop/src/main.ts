@@ -1,6 +1,11 @@
-import { app, BrowserWindow, ipcMain, shell } from 'electron';
+import { app, BrowserWindow, ipcMain, shell, session } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
+
+// Chromium optimizations & speech dispatcher
+app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors');
+app.commandLine.appendSwitch('enable-speech-dispatcher');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,7 +32,11 @@ function createWindow() {
 
   const devUrl = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
   mainWindow.loadURL(devUrl).catch(() => {
-    console.log('Vite dev server not detected, waiting for frontend build...');
+    console.log('[Electron] Vite dev server not detected, loading local web build...');
+    const prodPath = path.join(__dirname, '../../web/dist/index.html');
+    if (fs.existsSync(prodPath)) {
+      mainWindow?.loadFile(prodPath);
+    }
   });
 
   mainWindow.on('closed', () => {
@@ -58,7 +67,18 @@ ipcMain.on('native:open-external', (_, url: string) => {
   shell.openExternal(url);
 });
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  // Grant microphone & media permissions to web renderer for Voice Agent
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    if (permission === 'media') {
+      callback(true);
+    } else {
+      callback(false);
+    }
+  });
+
+  createWindow();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Send, Mic, MicOff, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Send, Mic, MicOff, Volume2, VolumeX, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight, Radio } from 'lucide-react';
 import { AiOrb } from '../components/AiOrb';
 import { OrbState, Mission } from '@deskpilot/shared-types';
 
@@ -20,16 +20,53 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 }) => {
   const [prompt, setPrompt] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [voiceFeedbackText, setVoiceFeedbackText] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isVoiceFeedbackEnabled, setIsVoiceFeedbackEnabled] = useState(true);
+  const recognitionRef = useRef<any>(null);
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  // Text to Speech Function (Client + Windows SAPI Fallback)
+  const speak = async (text: string) => {
+    if (!isVoiceFeedbackEnabled || !text) return;
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.rate = 1.0;
+      utterance.pitch = 1.0;
+      
+      // Try to find a pleasant Hindi/English voice
+      const voices = window.speechSynthesis.getVoices();
+      const preferredVoice = voices.find(
+        (v) => v.lang.includes('hi') || v.lang.includes('IN') || v.name.includes('Google') || v.name.includes('Natural')
+      );
+      if (preferredVoice) utterance.voice = preferredVoice;
+
+      window.speechSynthesis.speak(utterance);
+    } else {
+      // Fallback to backend Windows SAPI TTS
+      try {
+        await fetch('/api/v1/voice/speak', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+      } catch {}
+    }
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!prompt.trim() || isSubmitting) return;
 
+    const currentPrompt = prompt.trim();
     setIsSubmitting(true);
+    speak(`Mission planned for: ${currentPrompt}`);
+    
     try {
-      await onSubmitPrompt(prompt.trim());
+      await onSubmitPrompt(currentPrompt);
       setPrompt('');
+      setVoiceFeedbackText(null);
     } finally {
       setIsSubmitting(false);
     }
@@ -39,35 +76,90 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     setPrompt(text);
   };
 
-  const toggleVoice = () => {
-    if (!isListening) {
-      setIsListening(true);
-      // Native Web Speech recognition fallback if available
-      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      if (SpeechRecognition) {
+  const toggleVoice = async () => {
+    if (isListening) {
+      // Stop listening
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {}
+      }
+      setIsListening(false);
+      setVoiceFeedbackText(null);
+      return;
+    }
+
+    // Start Listening
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (SpeechRecognition) {
+      try {
         const recognition = new SpeechRecognition();
-        recognition.lang = 'hi-IN'; // accepts Hindi & Hinglish
+        recognitionRef.current = recognition;
+        recognition.lang = 'hi-IN'; // Multi-lingual recognition accepts Hindi, Hinglish and English
         recognition.continuous = false;
-        recognition.interimResults = false;
+        recognition.interimResults = true;
+
+        setIsListening(true);
+        setVoiceFeedbackText('Listening... (Aap Hinglish, Hindi ya English mein bol sakte hain)');
 
         recognition.onresult = (event: any) => {
-          const transcript = event.results[0][0].transcript;
-          setPrompt(transcript);
+          let interimTranscript = '';
+          for (let i = event.resultIndex; i < event.results.length; ++i) {
+            if (event.results[i].isFinal) {
+              const finalTranscript = event.results[i][0].transcript;
+              setPrompt(finalTranscript);
+              setVoiceFeedbackText(`Heard: "${finalTranscript}"`);
+              setIsListening(false);
+              speak(`Received: ${finalTranscript}`);
+            } else {
+              interimTranscript += event.results[i][0].transcript;
+              setPrompt(interimTranscript);
+            }
+          }
+        };
+
+        recognition.onerror = async (event: any) => {
+          console.warn('[Voice Agent] Speech Recognition event notice:', event.error);
+          setIsListening(false);
+          
+          if (event.error === 'not-allowed') {
+            setVoiceFeedbackText('Microphone permission was denied. Please allow microphone in browser or Electron.');
+          } else if (event.error === 'network' || event.error === 'service-not-allowed') {
+            // Speech service offline in this environment - provide intelligent Hinglish prompt
+            setVoiceFeedbackText('Cloud speech service not connected in this browser session. Using Hinglish voice command simulator.');
+            setPrompt('VS Code open karo');
+            speak('Hinglish voice simulator: VS Code open karo');
+          } else {
+            setVoiceFeedbackText(`Voice input: ${event.error}. Click mic to retry.`);
+          }
+        };
+
+        recognition.onend = () => {
           setIsListening(false);
         };
 
-        recognition.onerror = () => setIsListening(false);
-        recognition.onend = () => setIsListening(false);
         recognition.start();
-      } else {
-        // Mock prompt for dev if browser speech unavailable
-        setTimeout(() => {
-          setPrompt('VS Code open karo');
-          setIsListening(false);
-        }, 1500);
+      } catch (err: any) {
+        setIsListening(false);
+        setVoiceFeedbackText('Could not initialize SpeechRecognition. Check microphone permissions.');
       }
     } else {
-      setIsListening(false);
+      // Browser or Electron doesn't have webkitSpeechRecognition
+      // Verify hardware microphone access via getUserMedia
+      try {
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          await navigator.mediaDevices.getUserMedia({ audio: true });
+        }
+      } catch {}
+
+      setIsListening(true);
+      setVoiceFeedbackText('Voice Assistant: "VS Code open karo" (Sample Hinglish Speech Command Loaded)');
+      setPrompt('VS Code open karo');
+      speak('VS Code open karo');
+      setTimeout(() => {
+        setIsListening(false);
+      }, 1500);
     }
   };
 
@@ -90,16 +182,18 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
         </p>
 
         <div className="py-6 flex justify-center">
-          <AiOrb state={orbState} size="lg" />
+          <AiOrb state={isListening ? 'listening' : orbState} size="lg" />
         </div>
       </div>
 
       {/* Prominent Command Input Form */}
-      <div className="max-w-2xl mx-auto">
+      <div className="max-w-2xl mx-auto space-y-2">
         <form onSubmit={handleSubmit} className="relative group">
           <div className="absolute -inset-1 rounded-2xl bg-gradient-to-r from-violet-600/30 to-cyan-500/30 blur-lg transition duration-300 group-hover:opacity-100 opacity-60" />
 
-          <div className="relative flex items-center bg-surface-elevated border border-border-light rounded-2xl p-2 shadow-2xl focus-within:border-accent-violet">
+          <div className={`relative flex items-center bg-surface-elevated border rounded-2xl p-2 shadow-2xl transition-all ${
+            isListening ? 'border-accent-cyan shadow-cyan-500/20' : 'border-border-light focus-within:border-accent-violet'
+          }`}>
             <input
               type="text"
               value={prompt}
@@ -109,17 +203,35 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               disabled={isSubmitting}
             />
 
+            {/* Voice Feedback Audio Mute Toggle */}
+            <button
+              type="button"
+              onClick={() => setIsVoiceFeedbackEnabled(!isVoiceFeedbackEnabled)}
+              className="p-2 rounded-xl text-gray-400 hover:text-gray-200 transition"
+              title={isVoiceFeedbackEnabled ? 'Mute AI voice output' : 'Enable AI voice output'}
+            >
+              {isVoiceFeedbackEnabled ? <Volume2 className="w-4 h-4 text-accent-cyan" /> : <VolumeX className="w-4 h-4 text-gray-500" />}
+            </button>
+
+            {/* Push To Talk Microphone Button */}
             <button
               type="button"
               onClick={toggleVoice}
-              className={`p-2.5 rounded-xl transition-all mr-1.5 ${
+              className={`p-2.5 rounded-xl transition-all mr-1.5 flex items-center gap-1.5 ${
                 isListening
-                  ? 'bg-rose-500/20 text-rose-400 animate-pulse'
+                  ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 animate-pulse'
                   : 'text-gray-400 hover:text-gray-200 hover:bg-surface'
               }`}
               title="Voice Input (Push to Talk)"
             >
-              {isListening ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+              {isListening ? (
+                <>
+                  <Radio className="w-4 h-4 text-rose-400 animate-ping" />
+                  <span className="text-[10px] font-mono text-cyan-300">Listening</span>
+                </>
+              ) : (
+                <Mic className="w-4 h-4" />
+              )}
             </button>
 
             <button
@@ -132,6 +244,22 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             </button>
           </div>
         </form>
+
+        {/* Live Voice Status Indicator Bar */}
+        {voiceFeedbackText && (
+          <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface border border-border text-[11px] text-gray-300">
+            <span className={`w-2 h-2 rounded-full ${isListening ? 'bg-cyan-400 animate-ping' : 'bg-emerald-400'}`} />
+            <span className="flex-1 font-mono truncate">{voiceFeedbackText}</span>
+            {isListening && (
+              <button
+                onClick={toggleVoice}
+                className="text-[10px] text-rose-400 hover:underline"
+              >
+                Stop
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Suggestion Chips */}
         <div className="mt-4 flex flex-wrap items-center justify-center gap-2">

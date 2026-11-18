@@ -11,8 +11,16 @@ export default defineConfig({
         changeOrigin: true
       },
       '/ws': {
-        target: 'ws://localhost:4000',
-        ws: true
+        target: 'http://localhost:4000',
+        ws: true,
+        configure: (proxy) => {
+          proxy.on('error', (err: any) => {
+            // Ignore ECONNABORTED / ECONNRESET when client or server reconnects
+            if (err.code === 'ECONNABORTED' || err.code === 'ECONNRESET') {
+              return;
+            }
+          });
+        }
       }
     }
   }

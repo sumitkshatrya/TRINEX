@@ -12,6 +12,7 @@ import { createPermissionsRouter } from './routes/permissions.js';
 import { createResourcesRouter } from './routes/resources.js';
 import { createMemoryRouter } from './routes/memory.js';
 import { createAuditRouter } from './routes/audit.js';
+import { createVoiceRouter } from './routes/voice.js';
 
 dotenv.config();
 
@@ -37,6 +38,7 @@ apiV1.use(createPermissionsRouter(globalState));
 apiV1.use(createResourcesRouter(globalState));
 apiV1.use(createMemoryRouter(globalState));
 apiV1.use(createAuditRouter(globalState));
+apiV1.use(createVoiceRouter(globalState));
 
 app.use('/api/v1', apiV1);
 
