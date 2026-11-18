@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Mic, MicOff, Volume2, VolumeX, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight, Radio } from 'lucide-react';
+import { Send, Mic, MicOff, Volume2, VolumeX, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight, Radio, Sparkles } from 'lucide-react';
 import { AiOrb } from '../components/AiOrb';
 import { OrbState, Mission } from '@deskpilot/shared-types';
 
@@ -20,51 +20,67 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 }) => {
   const [prompt, setPrompt] = useState('');
   const [isListening, setIsListening] = useState(false);
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
   const [voiceFeedbackText, setVoiceFeedbackText] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isVoiceFeedbackEnabled, setIsVoiceFeedbackEnabled] = useState(true);
+  const [audioLevel, setAudioLevel] = useState(0);
+
   const recognitionRef = useRef<any>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+
+  const getApiBase = () => {
+    return (typeof location !== 'undefined' && (location.protocol === 'file:' || location.port === '5173'))
+      ? 'http://localhost:4000'
+      : '';
+  };
 
   // Text to Speech Function (Client + Windows SAPI Fallback)
   const speak = async (text: string) => {
     if (!isVoiceFeedbackEnabled || !text) return;
 
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.0;
-      utterance.pitch = 1.0;
-      
-      // Try to find a pleasant Hindi/English voice
-      const voices = window.speechSynthesis.getVoices();
-      const preferredVoice = voices.find(
-        (v) => v.lang.includes('hi') || v.lang.includes('IN') || v.name.includes('Google') || v.name.includes('Natural')
-      );
-      if (preferredVoice) utterance.voice = preferredVoice;
-
-      window.speechSynthesis.speak(utterance);
-    } else {
-      // Fallback to backend Windows SAPI TTS
+    // 1. Try Client Speech Synthesis
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
-        await fetch('/api/v1/voice/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text })
-        });
+        window.speechSynthesis.cancel();
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.rate = 1.0;
+        utterance.pitch = 1.0;
+        
+        const voices = window.speechSynthesis.getVoices();
+        const preferredVoice = voices.find(
+          (v) => v.lang.includes('hi') || v.lang.includes('IN') || v.name.includes('Google') || v.name.includes('Natural')
+        );
+        if (preferredVoice) utterance.voice = preferredVoice;
+
+        window.speechSynthesis.speak(utterance);
       } catch {}
     }
+
+    // 2. Also invoke native Windows SAPI TTS via backend
+    try {
+      const apiBase = getApiBase();
+      await fetch(`${apiBase}/api/v1/voice/speak`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text })
+      });
+    } catch {}
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  const handleSubmit = async (e?: React.FormEvent, directText?: string) => {
     if (e) e.preventDefault();
-    if (!prompt.trim() || isSubmitting) return;
+    const textToSubmit = (directText || prompt).trim();
+    if (!textToSubmit || isSubmitting) return;
 
-    const currentPrompt = prompt.trim();
     setIsSubmitting(true);
-    speak(`Mission planned for: ${currentPrompt}`);
+    speak(`Mission planned for: ${textToSubmit}`);
     
     try {
-      await onSubmitPrompt(currentPrompt);
+      await onSubmitPrompt(textToSubmit);
       setPrompt('');
       setVoiceFeedbackText(null);
     } finally {
@@ -72,36 +88,143 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     }
   };
 
-  const handleSuggestionClick = (text: string) => {
+  const handleSuggestionClick = (text: string, autoExecute = false) => {
     setPrompt(text);
+    if (autoExecute) {
+      handleSubmit(undefined, text);
+    }
   };
 
+  // Cleanup audio streams and listeners
+  const stopAudioCapture = () => {
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {}
+    }
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        audioContextRef.current.close();
+      } catch {}
+      audioContextRef.current = null;
+    }
+    setIsListening(false);
+    setIsRecordingAudio(false);
+    setAudioLevel(0);
+  };
+
+  useEffect(() => {
+    return () => {
+      stopAudioCapture();
+    };
+  }, []);
+
   const toggleVoice = async () => {
-    if (isListening) {
-      // Stop listening
-      if (recognitionRef.current) {
-        try {
-          recognitionRef.current.stop();
-        } catch {}
-      }
-      setIsListening(false);
-      setVoiceFeedbackText(null);
+    if (isListening || isRecordingAudio) {
+      stopAudioCapture();
+      setVoiceFeedbackText('Voice recording captured. Processing...');
       return;
     }
 
-    // Start Listening
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    setIsListening(true);
+    setVoiceFeedbackText('Listening... (Aap Hindi, Hinglish ya English mein bol sakte hain)');
+    audioChunksRef.current = [];
 
+    // 1. Initialize Microphone Audio Stream & Volume Meter
+    try {
+      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        setIsRecordingAudio(true);
+
+        const mediaRecorder = new MediaRecorder(stream);
+        mediaRecorderRef.current = mediaRecorder;
+
+        // Setup audio visualizer
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const audioCtx = new AudioCtx();
+          audioContextRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 64;
+          source.connect(analyser);
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const updateMeter = () => {
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              sum += dataArray[i];
+            }
+            const avg = sum / dataArray.length;
+            setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
+            animFrameRef.current = requestAnimationFrame(updateMeter);
+          };
+          updateMeter();
+        }
+
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) {
+            audioChunksRef.current.push(event.data);
+          }
+        };
+
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach((track) => track.stop());
+          if (audioChunksRef.current.length > 0) {
+            const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
+            
+            // Convert to base64
+            const reader = new FileReader();
+            reader.readAsDataURL(audioBlob);
+            reader.onloadend = async () => {
+              const base64Data = (reader.result as string)?.split(',')[1];
+              if (base64Data) {
+                try {
+                  const apiBase = getApiBase();
+                  const res = await fetch(`${apiBase}/api/v1/voice/transcribe-audio`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ audioBase64: base64Data })
+                  });
+                  const data = await res.json();
+                  if (data.rawTranscript) {
+                    setPrompt(data.rawTranscript);
+                    setVoiceFeedbackText(`Heard: "${data.rawTranscript}"`);
+                    speak(`Received: ${data.rawTranscript}`);
+                  }
+                } catch (err: any) {
+                  console.warn('Audio transcription error:', err);
+                }
+              }
+            };
+          }
+        };
+
+        mediaRecorder.start(250);
+      }
+    } catch (err) {
+      console.warn('Microphone stream access notice:', err);
+    }
+
+    // 2. Also try Web Speech Recognition for instant live transcription
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (SpeechRecognition) {
       try {
         const recognition = new SpeechRecognition();
         recognitionRef.current = recognition;
-        recognition.lang = 'hi-IN'; // Multi-lingual recognition accepts Hindi, Hinglish and English
+        recognition.lang = 'hi-IN';
         recognition.continuous = false;
         recognition.interimResults = true;
-
-        setIsListening(true);
-        setVoiceFeedbackText('Listening... (Aap Hinglish, Hindi ya English mein bol sakte hain)');
 
         recognition.onresult = (event: any) => {
           let interimTranscript = '';
@@ -110,7 +233,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               const finalTranscript = event.results[i][0].transcript;
               setPrompt(finalTranscript);
               setVoiceFeedbackText(`Heard: "${finalTranscript}"`);
-              setIsListening(false);
+              stopAudioCapture();
               speak(`Received: ${finalTranscript}`);
             } else {
               interimTranscript += event.results[i][0].transcript;
@@ -119,52 +242,31 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           }
         };
 
-        recognition.onerror = async (event: any) => {
-          console.warn('[Voice Agent] Speech Recognition event notice:', event.error);
-          setIsListening(false);
-          
+        recognition.onerror = (event: any) => {
+          console.warn('[Voice Agent] SpeechRecognition notice:', event.error);
           if (event.error === 'not-allowed') {
-            setVoiceFeedbackText('Microphone permission was denied. Please allow microphone in browser or Electron.');
-          } else if (event.error === 'network' || event.error === 'service-not-allowed') {
-            // Speech service offline in this environment - provide intelligent Hinglish prompt
-            setVoiceFeedbackText('Cloud speech service not connected in this browser session. Using Hinglish voice command simulator.');
-            setPrompt('VS Code open karo');
-            speak('Hinglish voice simulator: VS Code open karo');
+            setVoiceFeedbackText('Microphone permission denied. Please allow microphone in settings.');
+            stopAudioCapture();
           } else {
-            setVoiceFeedbackText(`Voice input: ${event.error}. Click mic to retry.`);
+            // In Electron where cloud speech is not connected, audio recorder remains active
+            setVoiceFeedbackText('Recording your voice directly... Speak and click Stop when done.');
           }
         };
 
         recognition.onend = () => {
-          setIsListening(false);
+          // If mediaRecorder is still recording, leave audio stream alive
         };
 
         recognition.start();
-      } catch (err: any) {
-        setIsListening(false);
-        setVoiceFeedbackText('Could not initialize SpeechRecognition. Check microphone permissions.');
+      } catch (err) {
+        console.warn('SpeechRecognition failed to start:', err);
       }
-    } else {
-      // Browser or Electron doesn't have webkitSpeechRecognition
-      // Verify hardware microphone access via getUserMedia
-      try {
-        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          await navigator.mediaDevices.getUserMedia({ audio: true });
-        }
-      } catch {}
-
-      setIsListening(true);
-      setVoiceFeedbackText('Voice Assistant: "VS Code open karo" (Sample Hinglish Speech Command Loaded)');
-      setPrompt('VS Code open karo');
-      speak('VS Code open karo');
-      setTimeout(() => {
-        setIsListening(false);
-      }, 1500);
     }
   };
 
   const suggestions = [
     { label: 'VS Code open karo', lang: 'Hinglish', desc: 'Launch and verify Visual Studio Code' },
+    { label: 'Notepad open karo', lang: 'Hinglish', desc: 'Standard text editor' },
     { label: 'JWT secret generate karke env file mein save karo', lang: 'Hinglish', desc: 'Create 256-bit crypto secret' },
     { label: 'Mera project inspect karo', lang: 'Hinglish', desc: 'Safe read-only project audit' },
     { label: 'Running processes dikhao', lang: 'Hinglish', desc: 'List active Windows apps' }
@@ -227,7 +329,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               {isListening ? (
                 <>
                   <Radio className="w-4 h-4 text-rose-400 animate-ping" />
-                  <span className="text-[10px] font-mono text-cyan-300">Listening</span>
+                  <span className="text-[10px] font-mono text-cyan-300">
+                    {audioLevel > 5 ? `Active (${audioLevel}%)` : 'Listening'}
+                  </span>
                 </>
               ) : (
                 <Mic className="w-4 h-4" />
@@ -253,9 +357,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             {isListening && (
               <button
                 onClick={toggleVoice}
-                className="text-[10px] text-rose-400 hover:underline"
+                className="text-[10px] bg-rose-500/20 text-rose-300 border border-rose-500/40 px-2 py-0.5 rounded hover:bg-rose-500/30"
               >
-                Stop
+                Stop & Send
               </button>
             )}
           </div>
@@ -266,13 +370,23 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           {suggestions.map((s, idx) => (
             <button
               key={idx}
-              onClick={() => handleSuggestionClick(s.label)}
-              className="px-3 py-1.5 rounded-lg bg-surface/80 hover:bg-surface-elevated border border-border/80 text-xs text-gray-300 flex items-center gap-2 transition"
+              onClick={() => handleSuggestionClick(s.label, false)}
+              className="px-3 py-1.5 rounded-lg bg-surface/80 hover:bg-surface-elevated border border-border/80 text-xs text-gray-300 flex items-center gap-2 transition group"
             >
               <span className="text-[10px] uppercase font-mono px-1 py-0.2 rounded bg-violet-950/60 text-violet-300 border border-violet-800/40">
                 {s.lang}
               </span>
               <span>{s.label}</span>
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleSuggestionClick(s.label, true);
+                }}
+                className="opacity-0 group-hover:opacity-100 text-[10px] bg-violet-600/30 hover:bg-violet-600/60 text-violet-200 px-1.5 py-0.5 rounded transition"
+                title="Run instantly"
+              >
+                Run
+              </span>
             </button>
           ))}
         </div>
@@ -317,62 +431,60 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           className="glass-panel p-4 rounded-xl hover:border-accent-violet/60 cursor-pointer transition flex items-center justify-between group"
         >
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-indigo-500/10 border border-indigo-500/20 flex items-center justify-center text-indigo-400">
+            <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
               <Play className="w-5 h-5 fill-current" />
             </div>
             <div>
               <h4 className="text-xs font-semibold text-white group-hover:text-accent-cyan transition">Windows Terminal</h4>
-              <p className="text-[11px] text-gray-400">Modern Shell & CLI</p>
+              <p className="text-[11px] text-gray-400">PowerShell & CLI</p>
             </div>
           </div>
           <ArrowRight className="w-4 h-4 text-gray-500 group-hover:translate-x-1 transition" />
         </div>
       </div>
 
-      {/* Recent Missions Summary */}
-      <div className="glass-panel p-5 rounded-xl space-y-4">
+      {/* Recent Missions Feed */}
+      <div className="glass-panel rounded-2xl p-6 border border-border space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-            <Clock className="w-4 h-4 text-accent-cyan" />
-            <span>Recent Active Missions</span>
+            <Clock className="w-4 h-4 text-accent-violet" />
+            <span>Recent Missions</span>
           </h3>
-          <span className="text-xs text-gray-400">{recentMissions.length} Missions</span>
+          <span className="text-xs text-gray-400">{recentMissions.length} active or recorded</span>
         </div>
 
         {recentMissions.length === 0 ? (
-          <div className="py-8 text-center text-xs text-gray-500">
-            No missions yet. Enter a goal above to start your first verified mission.
+          <div className="text-center py-8 text-gray-500 text-xs">
+            No missions yet. Enter a goal above or click a suggestion to start DeskPilot.
           </div>
         ) : (
-          <div className="divide-y divide-border/40">
-            {recentMissions.slice(0, 4).map((m) => (
+          <div className="space-y-3">
+            {recentMissions.slice(0, 5).map((mission) => (
               <div
-                key={m.id}
-                onClick={() => onSelectMission(m)}
-                className="py-3 flex items-center justify-between cursor-pointer hover:bg-surface-elevated/40 px-2 rounded-lg transition"
+                key={mission.id}
+                onClick={() => onSelectMission(mission)}
+                className="p-3.5 rounded-xl bg-surface hover:bg-surface-elevated border border-border/60 hover:border-border-light cursor-pointer transition flex items-center justify-between"
               >
-                <div className="space-y-0.5">
-                  <p className="text-xs font-medium text-gray-200">{m.userPrompt}</p>
-                  <p className="text-[11px] text-gray-400">{m.interpretedIntent}</p>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-medium text-white">{mission.userPrompt}</span>
+                    <span className={`text-[10px] px-2 py-0.5 rounded font-mono font-medium ${
+                      mission.status === 'completed'
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20'
+                        : mission.status === 'executing'
+                        ? 'bg-cyan-500/10 text-cyan-400 border border-cyan-500/20'
+                        : mission.status === 'awaiting_approval'
+                        ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20'
+                        : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'
+                    }`}>
+                      {mission.status}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-gray-400">{mission.interpretedIntent}</p>
                 </div>
 
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full uppercase border ${
-                      m.status === 'completed'
-                        ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                        : m.status === 'awaiting_approval'
-                        ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                        : m.status === 'failed'
-                        ? 'bg-rose-500/10 text-rose-400 border-rose-500/30'
-                        : 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30'
-                    }`}
-                  >
-                    {m.status}
-                  </span>
-                  <span className="text-[10px] text-gray-500">
-                    {new Date(m.createdAt).toLocaleTimeString()}
-                  </span>
+                <div className="text-right text-[11px] text-gray-500 font-mono">
+                  {mission.steps.filter((s) => s.status === 'completed').length}/{mission.steps.length} steps
                 </div>
               </div>
             ))}

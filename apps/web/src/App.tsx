@@ -23,6 +23,17 @@ import {
   WsMessage
 } from '@deskpilot/shared-types';
 
+export const API_BASE =
+  typeof window !== 'undefined' &&
+  (window.location.protocol === 'file:' || window.location.port === '5173')
+    ? 'http://localhost:4000'
+    : '';
+
+export const apiFetch = (url: string, init?: RequestInit) => {
+  const target = url.startsWith('/') ? `${API_BASE}${url}` : url;
+  return fetch(target, init);
+};
+
 export const App: React.FC = () => {
   const [currentSection, setCurrentSection] = useState<NavSection>('command_center');
   const [orbState, setOrbState] = useState<OrbState>('idle');
@@ -45,11 +56,11 @@ export const App: React.FC = () => {
     const connectWs = () => {
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // Connect directly to backend on port 4000 in dev mode to bypass proxy socket resets
-        const wsHost = window.location.port === '5173'
-          ? `${window.location.hostname}:4000`
-          : window.location.host;
-        const wsUrl = `${protocol}//${wsHost}/ws`;
+        // Connect directly to backend on port 4000 in dev mode or Electron file protocol
+        const wsUrl =
+          window.location.protocol === 'file:' || window.location.port === '5173'
+            ? 'ws://localhost:4000/ws'
+            : `${protocol}//${window.location.host}/ws`;
         ws = new WebSocket(wsUrl);
 
         ws.onopen = () => {
@@ -106,7 +117,7 @@ export const App: React.FC = () => {
 
   const fetchMissions = async () => {
     try {
-      const res = await fetch('/api/v1/missions');
+      const res = await apiFetch('/api/v1/missions');
       const data = await res.json();
       if (data.success) {
         setMissions(data.missions);
@@ -120,7 +131,7 @@ export const App: React.FC = () => {
 
   const fetchApps = async () => {
     try {
-      const res = await fetch('/api/v1/apps');
+      const res = await apiFetch('/api/v1/apps');
       const data = await res.json();
       if (data.success) setDiscoveredApps(data.apps);
     } catch {}
@@ -128,7 +139,7 @@ export const App: React.FC = () => {
 
   const fetchProcesses = async () => {
     try {
-      const res = await fetch('/api/v1/apps/processes');
+      const res = await apiFetch('/api/v1/apps/processes');
       const data = await res.json();
       if (data.success) setProcesses(data.processes);
     } catch {}
@@ -136,7 +147,7 @@ export const App: React.FC = () => {
 
   const fetchPermissions = async () => {
     try {
-      const res = await fetch('/api/v1/permissions');
+      const res = await apiFetch('/api/v1/permissions');
       const data = await res.json();
       if (data.success) {
         setIsEmergencyStopActive(data.emergencyStopActive);
@@ -148,7 +159,7 @@ export const App: React.FC = () => {
 
   const fetchMemories = async () => {
     try {
-      const res = await fetch('/api/v1/memory');
+      const res = await apiFetch('/api/v1/memory');
       const data = await res.json();
       if (data.success) setMemories(data.memory);
     } catch {}
@@ -156,7 +167,7 @@ export const App: React.FC = () => {
 
   const fetchAuditLogs = async () => {
     try {
-      const res = await fetch('/api/v1/audit');
+      const res = await apiFetch('/api/v1/audit');
       const data = await res.json();
       if (data.success) setAuditLogs(data.auditLogs);
     } catch {}
@@ -166,7 +177,7 @@ export const App: React.FC = () => {
   const handleSubmitPrompt = async (prompt: string) => {
     setOrbState('planning');
     try {
-      const res = await fetch('/api/v1/missions', {
+      const res = await apiFetch('/api/v1/missions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt, autoStart: true })
@@ -186,7 +197,7 @@ export const App: React.FC = () => {
   const handleDirectLaunchApp = async (appName: string) => {
     setOrbState('executing');
     try {
-      const res = await fetch('/api/v1/apps/launch', {
+      const res = await apiFetch('/api/v1/apps/launch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ appNameOrPath: appName })
@@ -210,7 +221,7 @@ export const App: React.FC = () => {
       const endpoint = isEmergencyStopActive
         ? '/api/v1/permissions/emergency-stop/reset'
         : '/api/v1/permissions/emergency-stop';
-      const res = await fetch(endpoint, {
+      const res = await apiFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Triggered from web console' })
@@ -227,7 +238,7 @@ export const App: React.FC = () => {
 
   const handleToggleScope = async (scope: string, enabled: boolean) => {
     try {
-      const res = await fetch('/api/v1/permissions/pre-authorize', {
+      const res = await apiFetch('/api/v1/permissions/pre-authorize', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scope, enabled })
@@ -242,7 +253,7 @@ export const App: React.FC = () => {
 
   const handleApproveStep = async (missionId: string, stepId: string) => {
     try {
-      const res = await fetch(`/api/v1/missions/${missionId}/approve`, {
+      const res = await apiFetch(`/api/v1/missions/${missionId}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stepId })
@@ -258,7 +269,7 @@ export const App: React.FC = () => {
 
   const handleRejectStep = async (missionId: string, stepId: string) => {
     try {
-      const res = await fetch(`/api/v1/missions/${missionId}/reject`, {
+      const res = await apiFetch(`/api/v1/missions/${missionId}/reject`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stepId, reason: 'Rejected by user via Mission Control' })
@@ -274,7 +285,7 @@ export const App: React.FC = () => {
 
   const handleCancelMission = async (id: string) => {
     try {
-      const res = await fetch(`/api/v1/missions/${id}/cancel`, {
+      const res = await apiFetch(`/api/v1/missions/${id}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'User requested cancellation' })
@@ -290,7 +301,7 @@ export const App: React.FC = () => {
 
   const handleRunMission = async (id: string) => {
     try {
-      const res = await fetch(`/api/v1/missions/${id}/run`, { method: 'POST' });
+      const res = await apiFetch(`/api/v1/missions/${id}/run`, { method: 'POST' });
       const data = await res.json();
       if (data.success) {
         setSelectedMission(data.mission);
@@ -301,7 +312,7 @@ export const App: React.FC = () => {
 
   const handleAddMemory = async (category: string, key: string, content: string) => {
     try {
-      const res = await fetch('/api/v1/memory', {
+      const res = await apiFetch('/api/v1/memory', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ category, key, content })
@@ -313,7 +324,7 @@ export const App: React.FC = () => {
 
   const handleDeleteMemory = async (id: string) => {
     try {
-      const res = await fetch(`/api/v1/memory/${id}`, { method: 'DELETE' });
+      const res = await apiFetch(`/api/v1/memory/${id}`, { method: 'DELETE' });
       const data = await res.json();
       if (data.success) fetchMemories();
     } catch {}
