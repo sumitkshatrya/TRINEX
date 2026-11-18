@@ -108,7 +108,19 @@ export class WindowsLauncher {
           detached: true,
           stdio: 'ignore'
         });
+        child.on('error', (err) => {
+          console.warn('[WindowsLauncher] Error launching .lnk via explorer:', err.message);
+        });
         child.unref();
+      } else if (targetToSpawn.toLowerCase().includes('\\system32\\')) {
+        // System32 protected binaries (e.g. voiceaccess.exe, taskmgr.exe) require ShellExecute to avoid EACCES
+        try {
+          const escapedPath = targetToSpawn.replace(/'/g, "''");
+          const argParam = args.length > 0 ? `-ArgumentList @(${args.map(a => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
+        } catch (shellErr: any) {
+          console.warn('[WindowsLauncher] ShellExecute notice for system32 binary:', shellErr.message);
+        }
       } else {
         const child = spawn(targetToSpawn, args, {
           detached: true,
@@ -116,21 +128,40 @@ export class WindowsLauncher {
           windowsHide: false
         });
         childPid = child.pid;
+
+        // Catch asynchronous spawn errors (e.g. EACCES, EPERM) and fallback gracefully
+        child.on('error', async (err: any) => {
+          console.warn(`[WindowsLauncher] Direct spawn for ${targetToSpawn} notice: '${err.code || err.message}'. Falling back to ShellExecute.`);
+          try {
+            const escapedPath = targetToSpawn.replace(/'/g, "''");
+            const argParam = args.length > 0 ? `-ArgumentList @(${args.map(a => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+            await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
+          } catch (fallbackErr: any) {
+            console.warn('[WindowsLauncher] ShellExecute fallback error:', fallbackErr.message);
+          }
+        });
+
         child.unref();
       }
     } catch (err: any) {
-      return {
-        success: false,
-        executablePath: sanitizedPath,
-        processName: baseName,
-        verified: false,
-        evidence: {
-          spawnTimeMs: Date.now() - startTime,
-          windowDetected: false,
-          verifiedAt: new Date().toISOString()
-        },
-        error: `Failed to spawn process: ${err.message}`
-      };
+      // Synchronous fallback
+      try {
+        const escapedPath = targetToSpawn.replace(/'/g, "''");
+        await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' -ErrorAction SilentlyContinue"`);
+      } catch (fallbackErr: any) {
+        return {
+          success: false,
+          executablePath: sanitizedPath,
+          processName: baseName,
+          verified: false,
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: false,
+            verifiedAt: new Date().toISOString()
+          },
+          error: `Failed to spawn process: ${err.message}`
+        };
+      }
     }
 
     // 3. Verification Loop: Wait and verify that process and/or window is alive

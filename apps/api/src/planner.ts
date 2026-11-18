@@ -23,7 +23,8 @@ export class MissionPlanner {
     const lower = raw.toLowerCase();
 
     // 1. OpenRouter Integration check (Claude 3.5, GPT-4o, Llama 3, Gemini, etc.)
-    if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
+    const isTesting = process.env.NODE_ENV === 'test' || Boolean(process.env.npm_lifecycle_event?.includes('test')) || process.env.DESKPILOT_TEST === '1';
+    if (!isTesting && process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
       try {
         const routerPlan = await this.planWithOpenRouter(raw, language);
         if (routerPlan) return routerPlan;

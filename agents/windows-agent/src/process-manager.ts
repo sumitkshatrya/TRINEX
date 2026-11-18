@@ -65,6 +65,8 @@ export class WindowsProcessManager {
       candidates.unshift('notepad');
     } else if (lower.includes('terminal') || lower.includes('wt')) {
       candidates.unshift('WindowsTerminal', 'wt');
+    } else if (lower.includes('voiceaccess') || lower.includes('voice access')) {
+      candidates.unshift('voiceaccess');
     }
 
     for (const name of candidates) {

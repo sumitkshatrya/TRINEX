@@ -16,6 +16,15 @@ import { createVoiceRouter } from './routes/voice.js';
 
 dotenv.config();
 
+// Top-level Process Safety Boundaries (prevents child process or network unhandled errors from terminating daemon)
+process.on('uncaughtException', (err: any) => {
+  console.error('[DeskPilot API] Intercepted Uncaught Exception safely:', err?.message || err);
+});
+
+process.on('unhandledRejection', (reason: any) => {
+  console.error('[DeskPilot API] Intercepted Unhandled Rejection safely:', reason?.message || reason);
+});
+
 const app = express();
 const server = http.createServer(app);
 const port = process.env.PORT || 4000;

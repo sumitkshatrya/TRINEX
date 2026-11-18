@@ -44,6 +44,10 @@ async function ensureBackendRunning() {
       stdio: 'inherit'
     });
 
+    apiProcess.on('error', (err) => {
+      console.warn('[DeskPilot Electron] Backend API server process notice:', err.message);
+    });
+
     apiProcess.on('exit', (code) => {
       console.log(`[DeskPilot Electron] Backend API server exited with code ${code}`);
       apiProcess = null;
