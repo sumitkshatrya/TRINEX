@@ -67,6 +67,14 @@ export class WindowsProcessManager {
       candidates.unshift('WindowsTerminal', 'wt');
     } else if (lower.includes('voiceaccess') || lower.includes('voice access')) {
       candidates.unshift('voiceaccess');
+    } else if (lower.includes('chrome')) {
+      candidates.unshift('chrome');
+    } else if (lower.includes('calc')) {
+      candidates.unshift('CalculatorApp', 'calc');
+    } else if (lower.includes('edge')) {
+      candidates.unshift('msedge');
+    } else if (lower.includes('spotify')) {
+      candidates.unshift('Spotify');
     }
 
     for (const name of candidates) {

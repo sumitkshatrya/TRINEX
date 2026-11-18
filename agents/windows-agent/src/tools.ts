@@ -2,6 +2,79 @@ import { ToolRegistry } from '@deskpilot/tool-registry';
 import { WindowsAppScanner } from './scanner.js';
 import { WindowsProcessManager } from './process-manager.js';
 import { WindowsLauncher } from './launcher.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { exec } from 'node:child_process';
+import { promisify } from 'node:util';
+
+const execAsync = promisify(exec);
+
+async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanner): Promise<string> {
+  const trimmed = query.trim().replace(/^"|"$/g, '');
+
+  // 1. URLs (e.g. https://www.youtube.com, youtube.com)
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  if (/^(www\.)?[a-zA-Z0-9-]+\.(com|org|net|io|in|co)/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+
+  // 2. Existing path on disk
+  if (path.isAbsolute(trimmed) && fs.existsSync(trimmed)) {
+    return trimmed;
+  }
+
+  const clean = trimmed.replace(/\.exe$/i, '').trim().toLowerCase();
+
+  // 3. Common system applications (instant resolution)
+  const commonMap: Record<string, string> = {
+    notepad: 'C:\\Windows\\System32\\notepad.exe',
+    calc: 'C:\\Windows\\System32\\calc.exe',
+    calculator: 'C:\\Windows\\System32\\calc.exe',
+    chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'google chrome': 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    msedge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    explorer: 'C:\\Windows\\explorer.exe',
+    cmd: 'C:\\Windows\\System32\\cmd.exe',
+    powershell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    voiceaccess: 'C:\\Windows\\System32\\voiceaccess.exe',
+    'voice access': 'C:\\Windows\\System32\\voiceaccess.exe'
+  };
+
+  if (commonMap[clean] && fs.existsSync(commonMap[clean])) {
+    return commonMap[clean];
+  }
+
+  if (clean === 'code' || clean === 'vscode' || clean === 'vs code' || clean === 'visual studio code') {
+    const localCode = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'Code.exe');
+    if (fs.existsSync(localCode)) return localCode;
+    const localCmd = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'bin', 'code.cmd');
+    if (fs.existsSync(localCmd)) return localCmd;
+  }
+
+  // 4. PATH lookup with where.exe
+  try {
+    const { stdout } = await execAsync(`where.exe ${clean}.exe 2>nul || where.exe ${clean} 2>nul`);
+    const line = stdout.split(/\r?\n/)[0]?.trim();
+    if (line && fs.existsSync(line)) return line;
+  } catch {}
+
+  // 5. Scanner lookup
+  const apps = await scanner.scan(false);
+  const found = apps.find(
+    (a) =>
+      a.name.toLowerCase() === clean ||
+      a.aliases.some((alias) => alias.toLowerCase() === clean) ||
+      a.name.toLowerCase().includes(clean)
+  );
+  if (found && found.executablePath) {
+    return found.executablePath;
+  }
+
+  return trimmed;
+}
 
 export function registerWindowsAgentTools(
   registry: ToolRegistry,
@@ -35,7 +108,7 @@ export function registerWindowsAgentTools(
       return {
         output: {
           totalCount: apps.length,
-          apps: apps.slice(0, 100) // return up to 100 apps in output
+          apps: apps.slice(0, 100)
         },
         evidence: {
           discoverySources: ['start_menu', 'registry', 'path'],
@@ -47,24 +120,24 @@ export function registerWindowsAgentTools(
     }
   );
 
-  // 2. Launch Application
+  // 2. Launch Application / Web URL / Project
   registry.register(
     {
       id: 'windows.launch_app',
       name: 'Launch Windows Application',
       category: 'desktop',
-      description: 'Safely launches an authorized application by name or path and verifies the process started',
+      description: 'Safely launches an application, website/URL, or opens a project in an editor',
       riskLevel: 'LOW',
       requiredPermissions: ['apps:launch'],
       parameters: {
         appNameOrPath: {
           type: 'string',
-          description: 'Name of the application (e.g. "Visual Studio Code", "Notepad") or verified executable path',
+          description: 'Name of the application (e.g. "code", "chrome", "notepad"), URL (e.g. "https://youtube.com"), or executable path',
           required: true
         },
         args: {
           type: 'array',
-          description: 'Optional command-line arguments',
+          description: 'Optional command-line arguments (e.g. project path to open in VS Code, or URL in Chrome)',
           required: false
         }
       },
@@ -77,27 +150,8 @@ export function registerWindowsAgentTools(
       const query = String(params.appNameOrPath).trim();
       const args = Array.isArray(params.args) ? params.args : [];
 
-      // Find application from discovery if not a full path
-      let targetPath = query;
-      const isPath = query.includes('\\') || query.includes('/') || query.endsWith('.exe') || query.endsWith('.cmd');
-
-      if (!isPath) {
-        const apps = await scanner.scan(false);
-        const lower = query.toLowerCase();
-
-        // Exact name or alias match
-        const found = apps.find(
-          (a) =>
-            a.name.toLowerCase() === lower ||
-            a.aliases.some((alias) => alias.toLowerCase() === lower) ||
-            a.name.toLowerCase().includes(lower)
-        );
-
-        if (!found || !found.executablePath) {
-          throw new Error(`Could not find discovered application matching '${query}'. Try running discovery first.`);
-        }
-        targetPath = found.executablePath;
-      }
+      // Resolve application, website, or path dynamically
+      const targetPath = await resolveApplicationOrPath(query, scanner);
 
       const launchResult = await launcher.launch(targetPath, args);
       if (!launchResult.success) {
@@ -152,7 +206,7 @@ export function registerWindowsAgentTools(
       id: 'windows.close_app',
       name: 'Close Windows Application',
       category: 'desktop',
-      description: 'Closes a running process by its PID',
+      description: 'Closes a running process by its PID or name',
       riskLevel: 'MEDIUM',
       requiredPermissions: ['apps:manage'],
       parameters: {

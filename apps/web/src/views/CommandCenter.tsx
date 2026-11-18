@@ -264,14 +264,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     }
   };
 
-  const suggestions = [
-    { label: 'VS Code open karo', lang: 'Hinglish', desc: 'Launch and verify Visual Studio Code' },
-    { label: 'Notepad open karo', lang: 'Hinglish', desc: 'Standard text editor' },
-    { label: 'JWT secret generate karke env file mein save karo', lang: 'Hinglish', desc: 'Create 256-bit crypto secret' },
-    { label: 'Mera project inspect karo', lang: 'Hinglish', desc: 'Safe read-only project audit' },
-    { label: 'Running processes dikhao', lang: 'Hinglish', desc: 'List active Windows apps' }
-  ];
-
   return (
     <div className="flex-1 overflow-y-auto p-8 space-y-8 max-w-6xl mx-auto">
       {/* Greeting & AI Orb Section */}
@@ -364,83 +356,6 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             )}
           </div>
         )}
-
-        {/* Suggestion Chips */}
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-          {suggestions.map((s, idx) => (
-            <button
-              key={idx}
-              onClick={() => handleSuggestionClick(s.label, false)}
-              className="px-3 py-1.5 rounded-lg bg-surface/80 hover:bg-surface-elevated border border-border/80 text-xs text-gray-300 flex items-center gap-2 transition group"
-            >
-              <span className="text-[10px] uppercase font-mono px-1 py-0.2 rounded bg-violet-950/60 text-violet-300 border border-violet-800/40">
-                {s.lang}
-              </span>
-              <span>{s.label}</span>
-              <span
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleSuggestionClick(s.label, true);
-                }}
-                className="opacity-0 group-hover:opacity-100 text-[10px] bg-violet-600/30 hover:bg-violet-600/60 text-violet-200 px-1.5 py-0.5 rounded transition"
-                title="Run instantly"
-              >
-                Run
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Quick Launch & Discovered Shortcuts */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2">
-        <div
-          onClick={() => onDirectLaunchApp('Visual Studio Code')}
-          className="glass-panel p-4 rounded-xl hover:border-accent-violet/60 cursor-pointer transition flex items-center justify-between group"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-              <Play className="w-5 h-5 fill-current" />
-            </div>
-            <div>
-              <h4 className="text-xs font-semibold text-white group-hover:text-accent-cyan transition">Visual Studio Code</h4>
-              <p className="text-[11px] text-gray-400">Launch & Verify Window</p>
-            </div>
-          </div>
-          <ArrowRight className="w-4 h-4 text-gray-500 group-hover:translate-x-1 transition" />
-        </div>
-
-        <div
-          onClick={() => onDirectLaunchApp('Notepad')}
-          className="glass-panel p-4 rounded-xl hover:border-accent-violet/60 cursor-pointer transition flex items-center justify-between group"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
-              <Play className="w-5 h-5 fill-current" />
-            </div>
-            <div>
-              <h4 className="text-xs font-semibold text-white group-hover:text-accent-cyan transition">Notepad</h4>
-              <p className="text-[11px] text-gray-400">Standard Text Editor</p>
-            </div>
-          </div>
-          <ArrowRight className="w-4 h-4 text-gray-500 group-hover:translate-x-1 transition" />
-        </div>
-
-        <div
-          onClick={() => onDirectLaunchApp('Windows Terminal')}
-          className="glass-panel p-4 rounded-xl hover:border-accent-violet/60 cursor-pointer transition flex items-center justify-between group"
-        >
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-              <Play className="w-5 h-5 fill-current" />
-            </div>
-            <div>
-              <h4 className="text-xs font-semibold text-white group-hover:text-accent-cyan transition">Windows Terminal</h4>
-              <p className="text-[11px] text-gray-400">PowerShell & CLI</p>
-            </div>
-          </div>
-          <ArrowRight className="w-4 h-4 text-gray-500 group-hover:translate-x-1 transition" />
-        </div>
       </div>
 
       {/* Recent Missions Feed */}

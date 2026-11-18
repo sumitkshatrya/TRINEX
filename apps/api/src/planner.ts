@@ -45,8 +45,68 @@ export class MissionPlanner {
 
     // 2. Semantic Intent Interpretation & Decomposition
 
-    // Case A: Launch / Open an Application (e.g. "VS Code open karo", "Notepad chalao", "Launch Visual Studio Code")
-    if (normalized.normalizedAction === 'launch' || lower.includes('open') || lower.includes('launch') || lower.includes('kholo') || lower.includes('chalao')) {
+    // Case A: Open Project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code")
+    if ((lower.includes('project') || lower.includes('folder')) && (lower.includes('vscode') || lower.includes('vs code') || lower.includes('code'))) {
+      return {
+        interpretedIntent: 'Open current project workspace in Visual Studio Code',
+        expectedOutcome: 'Visual Studio Code launches with current project folder loaded in editor',
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_discover',
+            title: 'Discover VS Code',
+            description: 'Locate Visual Studio Code executable',
+            toolId: 'windows.discover_apps',
+            parameters: { forceRefresh: false },
+            riskLevel: 'LOW',
+            dependencies: []
+          },
+          {
+            id: 'step_launch',
+            title: 'Open Project in VS Code',
+            description: 'Launch VS Code with project folder path',
+            toolId: 'windows.launch_app',
+            parameters: { appNameOrPath: 'code', args: ['.'] },
+            riskLevel: 'LOW',
+            dependencies: ['step_discover']
+          }
+        ]
+      };
+    }
+
+    // Case B: Open YouTube or Website in Chrome / Browser (e.g. "chrome me youtube on karo", "youtube open karo")
+    if (lower.includes('youtube') || lower.includes('google.com') || lower.includes('github') || (/https?:\/\//i.test(raw))) {
+      let targetUrl = 'https://www.youtube.com';
+      if (lower.includes('github')) targetUrl = 'https://github.com';
+      else if (lower.includes('google')) targetUrl = 'https://www.google.com';
+      else {
+        const urlMatch = raw.match(/https?:\/\/[^\s]+/i);
+        if (urlMatch) targetUrl = urlMatch[0];
+      }
+
+      const useChrome = lower.includes('chrome');
+      return {
+        interpretedIntent: `Open ${targetUrl} in ${useChrome ? 'Google Chrome' : 'browser'}`,
+        expectedOutcome: `Web browser launches and navigates to ${targetUrl}`,
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_launch',
+            title: `Navigate to ${targetUrl}`,
+            description: `Open web page in ${useChrome ? 'Chrome' : 'browser'}`,
+            toolId: 'windows.launch_app',
+            parameters: useChrome
+              ? { appNameOrPath: 'chrome', args: [targetUrl] }
+              : { appNameOrPath: targetUrl },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // Case C: Launch / Open an Application (e.g. "VS Code open karo", "Notepad chalao", "Launch Visual Studio Code")
+    if (normalized.normalizedAction === 'launch' || lower.includes('open') || lower.includes('launch') || lower.includes('kholo') || lower.includes('chalao') || lower.includes('on karo')) {
       const targetQuery = normalized.target || this.extractTargetApp(raw);
       return {
         interpretedIntent: `Launch and verify application matching '${targetQuery}'`,
@@ -170,13 +230,19 @@ export class MissionPlanner {
     if (lower.includes('notepad')) {
       return 'Notepad';
     }
-    if (lower.includes('terminal')) {
+    if (lower.includes('chrome')) {
+      return 'chrome';
+    }
+    if (lower.includes('calc') || lower.includes('calculator')) {
+      return 'calc';
+    }
+    if (lower.includes('terminal') || lower.includes('wt')) {
       return 'Windows Terminal';
     }
     if (lower.includes('git')) {
       return 'Git';
     }
-    return raw.replace(/(open|kholo|chalao|launch|run|karo|do)/gi, '').trim() || 'Visual Studio Code';
+    return raw.replace(/(open|kholo|chalao|launch|run|karo|do|on)/gi, '').trim() || 'Visual Studio Code';
   }
 
   private async planWithOpenRouter(prompt: string, language: string): Promise<PlannedMissionDraft | null> {
@@ -185,14 +251,26 @@ export class MissionPlanner {
     const model = process.env.OPENROUTER_MODEL || 'openrouter/auto';
 
     const systemPrompt = `You are DeskPilot AI's Autonomous Mission Planning Engine for Windows 11.
-Decompose user requests into structured, executable, verified multi-step missions.
+Decompose user requests (Hindi, Hinglish, English) into structured, executable, verified multi-step missions.
 Available Tools:
 - windows.discover_apps: Discover installed Windows apps (parameters: { forceRefresh?: boolean })
-- windows.launch_app: Launch and verify application window/process (parameters: { appNameOrPath: string, args?: string[] })
+- windows.launch_app: Launch and verify application window/process, website, or open project (parameters: { appNameOrPath: string, args?: string[] })
 - windows.list_processes: Query running processes (parameters: {})
 - windows.close_app: Terminate process gracefully (parameters: { processNameOrPid: string })
 - security.generate_secret: Generate cryptographic entropy and save to .env (parameters: { secretName: string, type?: "jwt"|"crypto_random"|"hex"|"base64", targetEnvFile?: string, allowOverwrite?: boolean })
 - developer.inspect_project: Safe read-only inspection of repository structure (parameters: { projectPath: string })
+
+Guidance:
+- If user wants to open a project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code"):
+  toolId: "windows.launch_app", parameters: { "appNameOrPath": "code", "args": ["."] }
+- If user wants to open YouTube or a website in Chrome/browser (e.g. "chrome me youtube on karo", "youtube chalao"):
+  toolId: "windows.launch_app", parameters: { "appNameOrPath": "chrome", "args": ["https://www.youtube.com"] }
+- If user asks to open Notepad, Calculator, Terminal, Chrome, etc.:
+  toolId: "windows.launch_app", parameters: { "appNameOrPath": "notepad" } (or "calc", "chrome", "wt")
+- If user asks to close an app or process:
+  toolId: "windows.close_app", parameters: { "pid": 0 }
+- If user asks to audit/inspect project:
+  toolId: "developer.inspect_project", parameters: { "projectPath": "." }
 
 Output ONLY valid raw JSON conforming to this schema (no markdown formatting, no code block backticks):
 {

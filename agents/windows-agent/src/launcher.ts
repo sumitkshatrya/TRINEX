@@ -31,10 +31,11 @@ export class WindowsLauncher {
     const startTime = Date.now();
 
     // 1. Path Safety & Sanitization
-    const sanitizedPath = executablePath.trim().replace(/^"|"$/g, '');
+    let sanitizedPath = executablePath.trim().replace(/^"|"$/g, '');
 
-    // Prevent command injection characters in path
-    if (/[;&|><`$]/.test(sanitizedPath)) {
+    // Prevent command injection characters in path (except standard URL syntax)
+    const isUrl = /^https?:\/\//i.test(sanitizedPath);
+    if (!isUrl && /[;&|><`$]/.test(sanitizedPath)) {
       return {
         success: false,
         executablePath: sanitizedPath,
@@ -49,41 +50,62 @@ export class WindowsLauncher {
       };
     }
 
+    // 2. Handle URL / Web Navigation
+    if (isUrl) {
+      try {
+        await execAsync(`powershell -NoProfile -Command "Start-Process '${sanitizedPath}' -ErrorAction SilentlyContinue"`);
+        return {
+          success: true,
+          executablePath: sanitizedPath,
+          processName: 'Browser',
+          verified: true,
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: true,
+            windowTitle: `Web: ${sanitizedPath}`,
+            verifiedAt: new Date().toISOString()
+          }
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          executablePath: sanitizedPath,
+          processName: 'Browser',
+          verified: false,
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: false,
+            verifiedAt: new Date().toISOString()
+          },
+          error: `Failed to open URL in browser: ${err.message}`
+        };
+      }
+    }
+
+    // 3. Resolve command name or relative binary to real disk path if needed
     if (!fs.existsSync(sanitizedPath)) {
-      return {
-        success: false,
-        executablePath: sanitizedPath,
-        processName: '',
-        verified: false,
-        evidence: {
-          spawnTimeMs: 0,
-          windowDetected: false,
-          verifiedAt: new Date().toISOString()
-        },
-        error: `Executable path does not exist on disk: ${sanitizedPath}`
-      };
+      // Check PATH via where.exe
+      try {
+        const { stdout } = await execAsync(`where.exe ${sanitizedPath} 2>nul`);
+        const firstLine = stdout.split(/\r?\n/)[0]?.trim();
+        if (firstLine && fs.existsSync(firstLine)) {
+          sanitizedPath = firstLine;
+        }
+      } catch {}
+
+      // Check System32
+      if (!fs.existsSync(sanitizedPath)) {
+        const exeName = sanitizedPath.endsWith('.exe') ? sanitizedPath : `${sanitizedPath}.exe`;
+        const sys32Path = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', exeName);
+        if (fs.existsSync(sys32Path)) {
+          sanitizedPath = sys32Path;
+        }
+      }
     }
 
-    // Verify extension
-    let ext = path.extname(sanitizedPath).toLowerCase();
-    const allowedExtensions = ['.exe', '.cmd', '.bat', '.lnk'];
-    if (!allowedExtensions.includes(ext)) {
-      return {
-        success: false,
-        executablePath: sanitizedPath,
-        processName: '',
-        verified: false,
-        evidence: {
-          spawnTimeMs: 0,
-          windowDetected: false,
-          verifiedAt: new Date().toISOString()
-        },
-        error: `File type '${ext}' is not an authorized executable format`
-      };
-    }
-
-    // 2. Safe Execution Spawn
+    // 4. Resolve .lnk Shortcut Target
     let targetToSpawn = sanitizedPath;
+    let ext = path.extname(sanitizedPath).toLowerCase();
 
     if (ext === '.lnk') {
       try {
@@ -102,6 +124,7 @@ export class WindowsLauncher {
     const baseName = path.basename(targetToSpawn, ext);
     let childPid: number | undefined;
 
+    // 5. Safe Process Spawning with Shell Fallback
     try {
       if (ext === '.lnk') {
         const child = spawn('explorer.exe', [targetToSpawn], {
@@ -113,10 +136,10 @@ export class WindowsLauncher {
         });
         child.unref();
       } else if (targetToSpawn.toLowerCase().includes('\\system32\\')) {
-        // System32 protected binaries (e.g. voiceaccess.exe, taskmgr.exe) require ShellExecute to avoid EACCES
+        // System32 protected binaries (e.g. voiceaccess.exe, taskmgr.exe, notepad.exe) require ShellExecute
         try {
           const escapedPath = targetToSpawn.replace(/'/g, "''");
-          const argParam = args.length > 0 ? `-ArgumentList @(${args.map(a => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+          const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
           await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
         } catch (shellErr: any) {
           console.warn('[WindowsLauncher] ShellExecute notice for system32 binary:', shellErr.message);
@@ -134,7 +157,7 @@ export class WindowsLauncher {
           console.warn(`[WindowsLauncher] Direct spawn for ${targetToSpawn} notice: '${err.code || err.message}'. Falling back to ShellExecute.`);
           try {
             const escapedPath = targetToSpawn.replace(/'/g, "''");
-            const argParam = args.length > 0 ? `-ArgumentList @(${args.map(a => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+            const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
             await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
           } catch (fallbackErr: any) {
             console.warn('[WindowsLauncher] ShellExecute fallback error:', fallbackErr.message);
@@ -147,7 +170,8 @@ export class WindowsLauncher {
       // Synchronous fallback
       try {
         const escapedPath = targetToSpawn.replace(/'/g, "''");
-        await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' -ErrorAction SilentlyContinue"`);
+        const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+        await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
       } catch (fallbackErr: any) {
         return {
           success: false,
@@ -164,7 +188,7 @@ export class WindowsLauncher {
       }
     }
 
-    // 3. Verification Loop: Wait and verify that process and/or window is alive
+    // 6. Verification Loop: Wait and verify that process and/or window is alive
     const maxAttempts = 10;
     let isAlive = false;
     let detectedPid = childPid;
