@@ -100,7 +100,7 @@ $synth.Dispose()
                   content: [
                     {
                       type: 'text',
-                      text: 'Transcribe this voice audio recording accurately. The speaker is talking in Hindi, Hinglish, or English to control their PC (for example: "VS Code open karo", "Notepad chalao", "Chrome open karo", "YouTube on karo", "Inspect project"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
+                      text: 'Transcribe this voice audio recording accurately. The speaker is talking to their Windows AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, Chrome me YouTube on karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
                     },
                     {
                       type: 'image_url',

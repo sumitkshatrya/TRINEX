@@ -56,7 +56,10 @@ export class LanguageDetector {
     originalLanguage: SupportedLanguage;
   } {
     const lang = this.detect(input);
-    const lower = input.toLowerCase().trim();
+    // Strip wake word: "Trinex", "Hey Trinex", "Suno Trinex", etc.
+    let clean = input.replace(/^(hey|suno|hi|hello)?\s*trinex[,:\s]*/i, '').trim();
+    if (!clean) clean = input.trim();
+    const lower = clean.toLowerCase();
 
     // Pattern: "delete mission", "mission delete karo", "clear missions", "delete all missions"
     if (

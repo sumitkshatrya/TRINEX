@@ -82,8 +82,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     if (!textToSubmit || isSubmitting) return;
 
     setIsSubmitting(true);
-    setVoiceFeedbackText(`Planning: "${textToSubmit}"...`);
-    speak(`Mission planned for: ${textToSubmit}`);
+    setVoiceFeedbackText(`Trinex executing: "${textToSubmit}"...`);
+    speak(`Trinex executing: ${textToSubmit}`);
     
     try {
       await onSubmitPrompt(textToSubmit);
@@ -328,11 +328,16 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     <div className="flex-1 overflow-y-auto p-8 space-y-8 max-w-6xl mx-auto">
       {/* Greeting & AI Orb Section */}
       <div className="text-center space-y-3 pt-4">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-xs font-mono text-cyan-300">
+          <Sparkles className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+          <span>TRINEX • Autonomous Desktop Voice Agent</span>
+        </div>
+
         <h1 className="text-3xl font-bold tracking-tight text-white">
-          Your Digital World. <span className="bg-gradient-to-r from-violet-400 to-cyan-400 bg-clip-text text-transparent">One Intelligent Mind.</span>
+          Meet <span className="bg-gradient-to-r from-violet-400 via-cyan-300 to-indigo-400 bg-clip-text text-transparent">TRINEX</span>. Your Digital World, In One Voice.
         </h1>
         {/* <p className="text-sm text-gray-400 max-w-lg mx-auto">
-          Express any goal in Hindi, Hinglish, or English. DeskPilot plans, validates risk, executes authorized actions, and verifies real outcomes.
+          Say <strong className="text-cyan-300 font-mono">"Trinex, [command]"</strong> in Hindi, Hinglish, or English. Trinex plans, executes, and controls your Windows PC hands-free.
         </p> */}
 
         <div className="py-6 flex justify-center">
@@ -352,7 +357,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder="e.g. 'VS Code open karo' or 'JWT secret generate karke env mein save karo'..."
+              placeholder="Say 'Trinex, VS Code open karo' or 'Trinex, Notepad chalao'..."
               className="flex-1 bg-transparent px-4 py-2.5 text-sm text-white placeholder-gray-500 focus:outline-none"
               disabled={isSubmitting}
             />

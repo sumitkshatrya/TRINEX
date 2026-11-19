@@ -17,7 +17,9 @@ export class MissionPlanner {
   constructor(private state: AppState) {}
 
   public async plan(prompt: string): Promise<PlannedMissionDraft> {
-    const raw = prompt.trim();
+    let raw = prompt.trim();
+    // Strip wake word: Trinex / Hey Trinex / Suno Trinex
+    raw = raw.replace(/^(hey|suno|hi|hello)?\s*trinex[,:\s]*/i, '').trim() || raw;
     const language = LanguageDetector.detect(raw);
     const normalized = LanguageDetector.normalizeIntent(raw);
     const lower = raw.toLowerCase();
