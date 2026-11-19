@@ -45,6 +45,30 @@ export class MissionPlanner {
 
     // 2. Semantic Intent Interpretation & Decomposition
 
+    // Case 0: Delete or Clear Missions (e.g. "delete mission", "mission delete karo", "clear missions", "delete all missions")
+    if (
+      (lower.includes('mission') || lower.includes('missions') || lower.includes('history')) &&
+      (lower.includes('delete') || lower.includes('clear') || lower.includes('remove') || lower.includes('hatao') || lower.includes('hata do') || lower.includes('mitado'))
+    ) {
+      const isAll = lower.includes('all') || lower.includes('saari') || lower.includes('sari') || lower.includes('sab') || lower.includes('clear');
+      return {
+        interpretedIntent: isAll ? 'Clear all missions from Mission Control' : 'Delete mission from Mission Control',
+        expectedOutcome: isAll ? 'All recorded missions are deleted' : 'Target mission is deleted from Mission Control',
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_delete',
+            title: isAll ? 'Clear All Missions' : 'Delete Mission',
+            description: isAll ? 'Delete all missions in Mission Engine' : 'Delete target mission in Mission Engine',
+            toolId: isAll ? 'missions.clear_all' : 'missions.delete_mission',
+            parameters: isAll ? {} : { missionId: 'recent' },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
     // Case A: Open Project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code")
     if ((lower.includes('project') || lower.includes('folder')) && (lower.includes('vscode') || lower.includes('vs code') || lower.includes('code'))) {
       return {
@@ -259,8 +283,12 @@ Available Tools:
 - windows.close_app: Terminate process gracefully (parameters: { processNameOrPid: string })
 - security.generate_secret: Generate cryptographic entropy and save to .env (parameters: { secretName: string, type?: "jwt"|"crypto_random"|"hex"|"base64", targetEnvFile?: string, allowOverwrite?: boolean })
 - developer.inspect_project: Safe read-only inspection of repository structure (parameters: { projectPath: string })
+- missions.delete_mission: Delete a specific or recent mission from Mission Control (parameters: { missionId?: string })
+- missions.clear_all: Clear all missions from Mission Control history (parameters: {})
 
 Guidance:
+- If user wants to delete a mission or clear missions (e.g. "delete mission", "mission delete karo", "clear missions", "delete all missions"):
+  toolId: "missions.clear_all" (if all) or "missions.delete_mission" (if single)
 - If user wants to open a project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code"):
   toolId: "windows.launch_app", parameters: { "appNameOrPath": "code", "args": ["."] }
 - If user wants to open YouTube or a website in Chrome/browser (e.g. "chrome me youtube on karo", "youtube chalao"):

@@ -100,6 +100,21 @@ export class MissionEngine {
     return this.missions.get(id);
   }
 
+  public deleteMission(id: string): boolean {
+    const mission = this.missions.get(id);
+    if (!mission) return false;
+    this.missions.delete(id);
+    this.emit('mission.deleted', mission);
+    return true;
+  }
+
+  public clearAllMissions(): number {
+    const count = this.missions.size;
+    this.missions.clear();
+    this.emit('mission.cleared', {} as any);
+    return count;
+  }
+
   public listMissions(): Mission[] {
     return Array.from(this.missions.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

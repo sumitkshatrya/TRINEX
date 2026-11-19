@@ -10,7 +10,8 @@ import {
   Shield,
   FileCheck,
   ChevronRight,
-  Terminal
+  Terminal,
+  Trash2
 } from 'lucide-react';
 import { Mission, MissionStep } from '@deskpilot/shared-types';
 
@@ -22,6 +23,8 @@ interface MissionControlProps {
   onCancelMission: (id: string) => Promise<void>;
   onApproveStep: (missionId: string, stepId: string) => Promise<void>;
   onRejectStep: (missionId: string, stepId: string) => Promise<void>;
+  onDeleteMission?: (id: string) => Promise<void>;
+  onClearAllMissions?: () => Promise<void>;
 }
 
 export const MissionControl: React.FC<MissionControlProps> = ({
@@ -31,7 +34,9 @@ export const MissionControl: React.FC<MissionControlProps> = ({
   onRunMission,
   onCancelMission,
   onApproveStep,
-  onRejectStep
+  onRejectStep,
+  onDeleteMission,
+  onClearAllMissions
 }) => {
   const current = selectedMission || missions[0] || null;
   const [activeTab, setActiveTab] = useState<'timeline' | 'evidence' | 'logs'>('timeline');
@@ -45,6 +50,16 @@ export const MissionControl: React.FC<MissionControlProps> = ({
             <Rocket className="w-3.5 h-3.5 text-accent-cyan" />
             <span>Missions ({missions.length})</span>
           </h3>
+          {missions.length > 0 && onClearAllMissions && (
+            <button
+              onClick={onClearAllMissions}
+              className="text-[10px] text-gray-400 hover:text-rose-400 font-mono transition flex items-center gap-1 hover:bg-rose-500/10 px-2 py-0.5 rounded"
+              title="Clear all missions"
+            >
+              <Trash2 className="w-3 h-3" />
+              <span>Clear All</span>
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-border/30">
@@ -54,7 +69,7 @@ export const MissionControl: React.FC<MissionControlProps> = ({
               <div
                 key={m.id}
                 onClick={() => onSelectMission(m)}
-                className={`p-3.5 cursor-pointer transition select-none ${
+                className={`p-3.5 cursor-pointer transition select-none group relative ${
                   isSelected ? 'bg-surface-elevated border-l-2 border-accent-violet' : 'hover:bg-surface-elevated/50'
                 }`}
               >
@@ -72,9 +87,23 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                   >
                     {m.status}
                   </span>
-                  <span className="text-[10px] text-gray-500">
-                    {new Date(m.createdAt).toLocaleTimeString()}
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-gray-500">
+                      {new Date(m.createdAt).toLocaleTimeString()}
+                    </span>
+                    {onDeleteMission && (
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteMission(m.id);
+                        }}
+                        className="opacity-0 group-hover:opacity-100 text-gray-500 hover:text-rose-400 p-0.5 rounded hover:bg-rose-500/10 transition"
+                        title="Delete mission"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <p className="text-xs font-medium text-gray-200 truncate">{m.userPrompt}</p>
                 <p className="text-[11px] text-gray-400 truncate mt-0.5">{m.interpretedIntent}</p>
@@ -110,6 +139,17 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                     className="px-3 py-1.5 rounded-lg bg-surface hover:bg-rose-950/40 border border-border hover:border-rose-800 text-xs text-rose-300 transition"
                   >
                     Cancel Mission
+                  </button>
+                )}
+
+                {onDeleteMission && (
+                  <button
+                    onClick={() => onDeleteMission(current.id)}
+                    className="px-3 py-1.5 rounded-lg bg-surface hover:bg-rose-600/20 border border-border hover:border-rose-500/50 text-xs text-rose-400 flex items-center gap-1.5 transition"
+                    title="Delete this mission from Mission Control"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Mission</span>
                   </button>
                 )}
 

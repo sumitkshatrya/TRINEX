@@ -310,6 +310,40 @@ export const App: React.FC = () => {
     } catch {}
   };
 
+  const handleDeleteMission = async (id: string) => {
+    try {
+      const res = await apiFetch(`/api/v1/missions/${id}`, {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (data.success) {
+        if (selectedMission?.id === id) {
+          setSelectedMission(null);
+        }
+        fetchMissions();
+        fetchAuditLogs();
+      }
+    } catch (err) {
+      console.error('Failed to delete mission:', err);
+    }
+  };
+
+  const handleClearAllMissions = async () => {
+    try {
+      const res = await apiFetch('/api/v1/missions', {
+        method: 'DELETE'
+      });
+      const data = await res.json();
+      if (data.success) {
+        setSelectedMission(null);
+        fetchMissions();
+        fetchAuditLogs();
+      }
+    } catch (err) {
+      console.error('Failed to clear missions:', err);
+    }
+  };
+
   const handleAddMemory = async (category: string, key: string, content: string) => {
     try {
       const res = await apiFetch('/api/v1/memory', {
@@ -388,6 +422,7 @@ export const App: React.FC = () => {
                 setSelectedMission(m);
                 setCurrentSection('mission_control');
               }}
+              onDeleteMission={handleDeleteMission}
             />
           )}
 
@@ -398,6 +433,8 @@ export const App: React.FC = () => {
               onSelectMission={setSelectedMission}
               onRunMission={handleRunMission}
               onCancelMission={handleCancelMission}
+              onDeleteMission={handleDeleteMission}
+              onClearAllMissions={handleClearAllMissions}
               onApproveStep={handleApproveStep}
               onRejectStep={handleRejectStep}
             />
@@ -431,6 +468,8 @@ export const App: React.FC = () => {
                 setCurrentSection('mission_control');
               }}
               onReplayMission={handleRunMission}
+              onDeleteMission={handleDeleteMission}
+              onClearAllMissions={handleClearAllMissions}
             />
           )}
 

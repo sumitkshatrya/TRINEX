@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Send, Mic, MicOff, Volume2, VolumeX, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight, Radio, Sparkles } from 'lucide-react';
+import { Send, Mic, MicOff, Volume2, VolumeX, Play, CheckCircle2, AlertCircle, Clock, ShieldCheck, ArrowRight, Radio, Sparkles, Trash2 } from 'lucide-react';
 import { AiOrb } from '../components/AiOrb';
 import { OrbState, Mission } from '@deskpilot/shared-types';
 
@@ -9,6 +9,7 @@ interface CommandCenterProps {
   onSubmitPrompt: (prompt: string) => Promise<void>;
   onDirectLaunchApp: (appName: string) => Promise<void>;
   onSelectMission: (mission: Mission) => void;
+  onDeleteMission?: (id: string) => Promise<void>;
 }
 
 export const CommandCenter: React.FC<CommandCenterProps> = ({
@@ -16,7 +17,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
   recentMissions,
   onSubmitPrompt,
   onDirectLaunchApp,
-  onSelectMission
+  onSelectMission,
+  onDeleteMission
 }) => {
   const [prompt, setPrompt] = useState('');
   const [isListening, setIsListening] = useState(false);
@@ -486,8 +488,22 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   <p className="text-[11px] text-gray-400">{mission.interpretedIntent}</p>
                 </div>
 
-                <div className="text-right text-[11px] text-gray-500 font-mono">
-                  {mission.steps.filter((s) => s.status === 'completed').length}/{mission.steps.length} steps
+                <div className="flex items-center gap-3">
+                  <div className="text-right text-[11px] text-gray-500 font-mono">
+                    {mission.steps.filter((s) => s.status === 'completed').length}/{mission.steps.length} steps
+                  </div>
+                  {onDeleteMission && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteMission(mission.id);
+                      }}
+                      className="text-gray-500 hover:text-rose-400 p-1.5 rounded-lg hover:bg-rose-500/10 transition"
+                      title="Delete Mission"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

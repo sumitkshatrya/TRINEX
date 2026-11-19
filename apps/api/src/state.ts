@@ -46,6 +46,72 @@ export class AppState {
     // Register Tools from Developer Agent
     registerDeveloperAgentTools(this.toolRegistry, this.secretManager);
 
+    // Register Mission Management Tools
+    this.toolRegistry.register(
+      {
+        id: 'missions.delete_mission',
+        name: 'Delete Mission',
+        description: 'Deletes a specific mission by ID or the most recent mission from Mission Control',
+        category: 'system',
+        riskLevel: 'LOW',
+        requiredPermissions: ['system:admin'],
+        parameters: {
+          missionId: { type: 'string', description: 'ID of the mission to delete (or "recent")', required: false }
+        },
+        requiredParameterNames: [],
+        timeoutMs: 5000,
+        isIdempotent: true,
+        requiresVerification: false
+      },
+      async (params: any) => {
+        const id = params?.missionId;
+        if (id && id !== 'recent') {
+          const ok = this.missionEngine.deleteMission(id);
+          return {
+            output: { success: ok, message: ok ? `Mission ${id} deleted` : 'Mission not found' },
+            verified: ok
+          };
+        } else {
+          const list = this.missionEngine.listMissions();
+          if (list.length > 0) {
+            const targetId = list[0]!.id;
+            const ok = this.missionEngine.deleteMission(targetId);
+            return {
+              output: { success: ok, message: `Recent mission ${targetId} deleted` },
+              verified: ok
+            };
+          }
+          return {
+            output: { success: false, message: 'No missions to delete' },
+            verified: false
+          };
+        }
+      }
+    );
+
+    this.toolRegistry.register(
+      {
+        id: 'missions.clear_all',
+        name: 'Clear All Missions',
+        description: 'Clears all missions from Mission Control history',
+        category: 'system',
+        riskLevel: 'LOW',
+        requiredPermissions: ['system:admin'],
+        parameters: {},
+        requiredParameterNames: [],
+        timeoutMs: 5000,
+        isIdempotent: true,
+        requiresVerification: false
+      },
+      async () => {
+        const count = this.missionEngine.clearAllMissions();
+        return {
+          output: { success: true, message: `Cleared ${count} missions`, deletedCount: count },
+          verified: true
+        };
+      }
+    );
+
     // Add initial default memories
     this.memoryEntries.push({
       id: 'mem_default_lang',

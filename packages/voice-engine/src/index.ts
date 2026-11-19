@@ -58,6 +58,19 @@ export class LanguageDetector {
     const lang = this.detect(input);
     const lower = input.toLowerCase().trim();
 
+    // Pattern: "delete mission", "mission delete karo", "clear missions", "delete all missions"
+    if (
+      (lower.includes('mission') || lower.includes('missions') || lower.includes('history')) &&
+      (lower.includes('delete') || lower.includes('hatao') || lower.includes('hata do') || lower.includes('clear') || lower.includes('mitado') || lower.includes('remove'))
+    ) {
+      const isAll = lower.includes('all') || lower.includes('saari') || lower.includes('sari') || lower.includes('sab') || lower.includes('clear');
+      return {
+        normalizedAction: isAll ? 'clear_all_missions' : 'delete_mission',
+        target: isAll ? 'all' : 'recent',
+        originalLanguage: lang
+      };
+    }
+
     // Pattern: "[target] open/khol/chalao/run karo"
     const openMatch = lower.match(/(.+?)\s+(open|khol|kholo|chalao|run)\s*(karo|do)?/i);
     if (openMatch && openMatch[1]) {

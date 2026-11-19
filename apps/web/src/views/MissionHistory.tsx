@@ -1,17 +1,21 @@
 import React, { useState } from 'react';
-import { History, Search, Play, Filter, Clock } from 'lucide-react';
+import { History, Search, Play, Filter, Clock, Trash2 } from 'lucide-react';
 import { Mission } from '@deskpilot/shared-types';
 
 interface MissionHistoryProps {
   missions: Mission[];
   onSelectMission: (m: Mission) => void;
   onReplayMission: (id: string) => Promise<void>;
+  onDeleteMission?: (id: string) => Promise<void>;
+  onClearAllMissions?: () => Promise<void>;
 }
 
 export const MissionHistory: React.FC<MissionHistoryProps> = ({
   missions,
   onSelectMission,
-  onReplayMission
+  onReplayMission,
+  onDeleteMission,
+  onClearAllMissions
 }) => {
   const [filter, setFilter] = useState<'all' | 'completed' | 'failed' | 'cancelled'>('all');
   const [query, setQuery] = useState('');
@@ -48,6 +52,17 @@ export const MissionHistory: React.FC<MissionHistoryProps> = ({
               className="bg-surface-elevated border border-border text-xs rounded-lg pl-8 pr-3 py-1.5 text-white placeholder-gray-500 focus:outline-none focus:border-accent-violet w-56"
             />
           </div>
+
+          {missions.length > 0 && onClearAllMissions && (
+            <button
+              onClick={onClearAllMissions}
+              className="px-3 py-1.5 rounded-lg bg-surface hover:bg-rose-950/40 border border-border hover:border-rose-800 text-xs text-rose-300 flex items-center gap-1.5 transition"
+              title="Clear all mission history"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear History</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -109,6 +124,19 @@ export const MissionHistory: React.FC<MissionHistoryProps> = ({
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
               </button>
+
+              {onDeleteMission && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteMission(m.id);
+                  }}
+                  className="p-2 rounded-lg bg-surface hover:bg-rose-500/20 text-gray-400 hover:text-rose-400 border border-transparent hover:border-rose-500/30 transition"
+                  title="Delete Mission"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
           </div>
         ))}

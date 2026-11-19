@@ -141,5 +141,23 @@ export function createMissionsRouter(state: AppState): Router {
     });
   });
 
+  // Delete single mission
+  router.delete('/missions/:id', (req, res) => {
+    const { id } = req.params;
+    const deleted = state.missionEngine.deleteMission(id);
+    if (!deleted) {
+      return res.status(404).json({ success: false, error: 'Mission not found' });
+    }
+    state.logAudit('user', 'mission:delete', id, 'LOW', 'SUCCESS', { id });
+    res.json({ success: true, message: `Mission ${id} deleted` });
+  });
+
+  // Clear all missions
+  router.delete('/missions', (req, res) => {
+    const count = state.missionEngine.clearAllMissions();
+    state.logAudit('user', 'mission:clear_all', 'all', 'MEDIUM', 'SUCCESS', { deletedCount: count });
+    res.json({ success: true, message: `Cleared ${count} missions`, deletedCount: count });
+  });
+
   return router;
 }
