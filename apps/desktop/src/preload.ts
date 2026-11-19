@@ -21,3 +21,9 @@ contextBridge.exposeInMainWorld('deskPilotNative', {
     }
   }
 });
+
+contextBridge.exposeInMainWorld('electron', {
+  isDesktop: true,
+  isElectron: true,
+  platform: process.platform
+});

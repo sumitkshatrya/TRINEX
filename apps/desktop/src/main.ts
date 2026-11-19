@@ -5,9 +5,7 @@ import http from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { spawn, ChildProcess } from 'node:child_process';
 
-// Chromium optimizations & speech dispatcher
-app.commandLine.appendSwitch('disable-features', 'OutOfBlinkCors');
-app.commandLine.appendSwitch('enable-speech-dispatcher');
+// Chromium flags & audio playback policy
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
 const __filename = fileURLToPath(import.meta.url);

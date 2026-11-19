@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "test": "node --loader ts-node/esm --test unit/*.test.ts acceptance/*.test.ts",
+    "test": "tsx --test unit/*.test.ts acceptance/*.test.ts",
     "test:native": "tsx --test unit/*.test.ts acceptance/*.test.ts"
   },
   "dependencies": {

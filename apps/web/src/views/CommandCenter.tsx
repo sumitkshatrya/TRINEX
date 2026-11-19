@@ -216,50 +216,60 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       console.warn('Microphone stream access notice:', err);
     }
 
-    // 2. Also try Web Speech Recognition for instant live transcription
-    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      try {
-        const recognition = new SpeechRecognition();
-        recognitionRef.current = recognition;
-        recognition.lang = 'hi-IN';
-        recognition.continuous = false;
-        recognition.interimResults = true;
+    // 2. Web Speech Recognition (Browser Only):
+    // In Electron desktop shell, webkitSpeechRecognition is explicitly bypassed because
+    // Chromium's speech recognition engine lacks Google Cloud API keys in open-source builds.
+    // Calling recognition.start() in Electron causes Chromium's network service to fail with:
+    // [ERROR:chunked_data_pipe_upload_data_stream.cc(217)] OnSizeReceived failed with Error: -2
+    // DeskPilot AI uses its dedicated MediaRecorder + backend transcription pipeline for Electron.
+    const isElectronEnv =
+      typeof navigator !== 'undefined' &&
+      (/electron/i.test(navigator.userAgent) ||
+       Boolean((window as any).deskPilotNative?.isElectron) ||
+       Boolean((window as any).electron?.isDesktop));
 
-        recognition.onresult = (event: any) => {
-          let interimTranscript = '';
-          for (let i = event.resultIndex; i < event.results.length; ++i) {
-            if (event.results[i].isFinal) {
-              const finalTranscript = event.results[i][0].transcript;
-              setPrompt(finalTranscript);
-              setVoiceFeedbackText(`Heard: "${finalTranscript}"`);
-              stopAudioCapture();
-              speak(`Received: ${finalTranscript}`);
-            } else {
-              interimTranscript += event.results[i][0].transcript;
-              setPrompt(interimTranscript);
+    if (!isElectronEnv) {
+      const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        try {
+          const recognition = new SpeechRecognition();
+          recognitionRef.current = recognition;
+          recognition.lang = 'hi-IN';
+          recognition.continuous = false;
+          recognition.interimResults = true;
+
+          recognition.onresult = (event: any) => {
+            let interimTranscript = '';
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+              if (event.results[i].isFinal) {
+                const finalTranscript = event.results[i][0].transcript;
+                setPrompt(finalTranscript);
+                setVoiceFeedbackText(`Heard: "${finalTranscript}"`);
+                stopAudioCapture();
+                speak(`Received: ${finalTranscript}`);
+              } else {
+                interimTranscript += event.results[i][0].transcript;
+                setPrompt(interimTranscript);
+              }
             }
-          }
-        };
+          };
 
-        recognition.onerror = (event: any) => {
-          console.warn('[Voice Agent] SpeechRecognition notice:', event.error);
-          if (event.error === 'not-allowed') {
-            setVoiceFeedbackText('Microphone permission denied. Please allow microphone in settings.');
-            stopAudioCapture();
-          } else {
-            // In Electron where cloud speech is not connected, audio recorder remains active
-            setVoiceFeedbackText('Recording your voice directly... Speak and click Stop when done.');
-          }
-        };
+          recognition.onerror = (event: any) => {
+            console.warn('[Voice Agent] Web Speech recognition notice:', event.error);
+            if (event.error === 'not-allowed') {
+              setVoiceFeedbackText('Microphone permission denied. Please allow microphone in settings.');
+              stopAudioCapture();
+            }
+          };
 
-        recognition.onend = () => {
-          // If mediaRecorder is still recording, leave audio stream alive
-        };
+          recognition.onend = () => {
+            // If mediaRecorder is still recording, leave audio stream alive
+          };
 
-        recognition.start();
-      } catch (err) {
-        console.warn('SpeechRecognition failed to start:', err);
+          recognition.start();
+        } catch (err) {
+          console.warn('SpeechRecognition failed to start in browser:', err);
+        }
       }
     }
   };
