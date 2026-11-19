@@ -25,12 +25,15 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isVoiceFeedbackEnabled, setIsVoiceFeedbackEnabled] = useState(true);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [isContinuousListening, setIsContinuousListening] = useState(false);
 
   const recognitionRef = useRef<any>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const audioContextRef = useRef<AudioContext | null>(null);
   const animFrameRef = useRef<number | null>(null);
+  const continuousListeningRef = useRef(false);
+  const maxRecordTimeoutRef = useRef<any>(null);
 
   const getApiBase = () => {
     return (typeof location !== 'undefined' && (location.protocol === 'file:' || location.port === '5173'))
@@ -77,6 +80,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     if (!textToSubmit || isSubmitting) return;
 
     setIsSubmitting(true);
+    setVoiceFeedbackText(`Planning: "${textToSubmit}"...`);
     speak(`Mission planned for: ${textToSubmit}`);
     
     try {
@@ -85,6 +89,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       setVoiceFeedbackText(null);
     } finally {
       setIsSubmitting(false);
+      // If Hands-Free auto-listen mode is enabled, re-arm listening after execution
+      if (continuousListeningRef.current) {
+        setTimeout(() => {
+          if (continuousListeningRef.current && !isSubmitting) {
+            startVoiceCapture();
+          }
+        }, 1800);
+      }
     }
   };
 
@@ -97,6 +109,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 
   // Cleanup audio streams and listeners
   const stopAudioCapture = () => {
+    if (maxRecordTimeoutRef.current) {
+      clearTimeout(maxRecordTimeoutRef.current);
+      maxRecordTimeoutRef.current = null;
+    }
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       try {
         mediaRecorderRef.current.stop();
@@ -106,6 +122,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       try {
         recognitionRef.current.stop();
       } catch {}
+      recognitionRef.current = null;
     }
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
@@ -128,18 +145,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     };
   }, []);
 
-  const toggleVoice = async () => {
-    if (isListening || isRecordingAudio) {
-      stopAudioCapture();
-      setVoiceFeedbackText('Voice recording captured. Processing...');
-      return;
-    }
+  const startVoiceCapture = async () => {
+    if (isListening || isRecordingAudio) return;
 
     setIsListening(true);
-    setVoiceFeedbackText('Listening... (Aap Hindi, Hinglish ya English mein bol sakte hain)');
+    setVoiceFeedbackText('Listening... (Aap boliye, jaise "VS Code open karo", "Notepad chalao", etc.)');
     audioChunksRef.current = [];
 
-    // 1. Initialize Microphone Audio Stream & Volume Meter
+    // 1. Initialize Microphone Audio Stream & Volume Meter with Voice Activity Detection (VAD)
     try {
       if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -148,7 +161,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
         const mediaRecorder = new MediaRecorder(stream);
         mediaRecorderRef.current = mediaRecorder;
 
-        // Setup audio visualizer
+        // Setup audio visualizer & silence detection
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const audioCtx = new AudioCtx();
@@ -159,6 +172,10 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           source.connect(analyser);
 
           const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          let hasSpoken = false;
+          let lastSpeechTime = Date.now();
+          let silenceTriggered = false;
+
           const updateMeter = () => {
             analyser.getByteFrequencyData(dataArray);
             let sum = 0;
@@ -166,11 +183,28 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               sum += dataArray[i];
             }
             const avg = sum / dataArray.length;
-            setAudioLevel(Math.min(100, Math.round((avg / 128) * 100)));
+            const level = Math.min(100, Math.round((avg / 128) * 100));
+            setAudioLevel(level);
+
+            // VAD: Track speech volume. When user speaks and then stays silent for 1.8s, automatically process!
+            if (level > 12) {
+              hasSpoken = true;
+              lastSpeechTime = Date.now();
+            } else if (hasSpoken && !silenceTriggered && Date.now() - lastSpeechTime > 1800) {
+              silenceTriggered = true;
+              stopAudioCapture();
+              return;
+            }
+
             animFrameRef.current = requestAnimationFrame(updateMeter);
           };
           updateMeter();
         }
+
+        // Safety timeout: Auto-stop after 12s if user didn't speak
+        maxRecordTimeoutRef.current = setTimeout(() => {
+          stopAudioCapture();
+        }, 12000);
 
         mediaRecorder.ondataavailable = (event) => {
           if (event.data && event.data.size > 0) {
@@ -180,7 +214,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 
         mediaRecorder.onstop = async () => {
           stream.getTracks().forEach((track) => track.stop());
+          if (maxRecordTimeoutRef.current) {
+            clearTimeout(maxRecordTimeoutRef.current);
+            maxRecordTimeoutRef.current = null;
+          }
+
           if (audioChunksRef.current.length > 0) {
+            setVoiceFeedbackText('Recognizing your speech...');
             const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
             
             // Convert to base64
@@ -197,13 +237,18 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                     body: JSON.stringify({ audioBase64: base64Data })
                   });
                   const data = await res.json();
-                  if (data.rawTranscript) {
-                    setPrompt(data.rawTranscript);
-                    setVoiceFeedbackText(`Heard: "${data.rawTranscript}"`);
-                    speak(`Received: ${data.rawTranscript}`);
+                  if (data.rawTranscript && data.rawTranscript.trim()) {
+                    const heard = data.rawTranscript.trim();
+                    setPrompt(heard);
+                    setVoiceFeedbackText(`Executing: "${heard}"...`);
+                    // Automatically plan and execute the command!
+                    handleSubmit(undefined, heard);
+                  } else if (data.error) {
+                    setVoiceFeedbackText(data.error);
                   }
                 } catch (err: any) {
                   console.warn('Audio transcription error:', err);
+                  setVoiceFeedbackText('Voice transcription request failed.');
                 }
               }
             };
@@ -214,14 +259,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       }
     } catch (err) {
       console.warn('Microphone stream access notice:', err);
+      setVoiceFeedbackText('Microphone permission denied or device not found.');
+      setIsListening(false);
+      setIsRecordingAudio(false);
     }
 
     // 2. Web Speech Recognition (Browser Only):
-    // In Electron desktop shell, webkitSpeechRecognition is explicitly bypassed because
-    // Chromium's speech recognition engine lacks Google Cloud API keys in open-source builds.
-    // Calling recognition.start() in Electron causes Chromium's network service to fail with:
-    // [ERROR:chunked_data_pipe_upload_data_stream.cc(217)] OnSizeReceived failed with Error: -2
-    // DeskPilot AI uses its dedicated MediaRecorder + backend transcription pipeline for Electron.
     const isElectronEnv =
       typeof navigator !== 'undefined' &&
       (/electron/i.test(navigator.userAgent) ||
@@ -244,9 +287,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               if (event.results[i].isFinal) {
                 const finalTranscript = event.results[i][0].transcript;
                 setPrompt(finalTranscript);
-                setVoiceFeedbackText(`Heard: "${finalTranscript}"`);
+                setVoiceFeedbackText(`Executing: "${finalTranscript}"...`);
                 stopAudioCapture();
-                speak(`Received: ${finalTranscript}`);
+                handleSubmit(undefined, finalTranscript);
               } else {
                 interimTranscript += event.results[i][0].transcript;
                 setPrompt(interimTranscript);
@@ -262,15 +305,20 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
             }
           };
 
-          recognition.onend = () => {
-            // If mediaRecorder is still recording, leave audio stream alive
-          };
-
           recognition.start();
         } catch (err) {
           console.warn('SpeechRecognition failed to start in browser:', err);
         }
       }
+    }
+  };
+
+  const toggleVoice = () => {
+    if (isListening || isRecordingAudio) {
+      stopAudioCapture();
+      setVoiceFeedbackText('Voice recording captured. Processing...');
+    } else {
+      startVoiceCapture();
     }
   };
 
@@ -281,9 +329,9 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
         <h1 className="text-3xl font-bold tracking-tight text-white">
           Your Digital World. <span className="bg-gradient-to-r from-violet-400 to-cyan-400 bg-clip-text text-transparent">One Intelligent Mind.</span>
         </h1>
-        <p className="text-sm text-gray-400 max-w-lg mx-auto">
+        {/* <p className="text-sm text-gray-400 max-w-lg mx-auto">
           Express any goal in Hindi, Hinglish, or English. DeskPilot plans, validates risk, executes authorized actions, and verifies real outcomes.
-        </p>
+        </p> */}
 
         <div className="py-6 flex justify-center">
           <AiOrb state={isListening ? 'listening' : orbState} size="lg" />
@@ -317,7 +365,37 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
               {isVoiceFeedbackEnabled ? <Volume2 className="w-4 h-4 text-accent-cyan" /> : <VolumeX className="w-4 h-4 text-gray-500" />}
             </button>
 
-            {/* Push To Talk Microphone Button */}
+            {/* Hands-Free Voice Agent Auto-Listen Mode Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isContinuousListening;
+                setIsContinuousListening(next);
+                continuousListeningRef.current = next;
+                if (next && !isListening) {
+                  startVoiceCapture();
+                } else if (!next && isListening) {
+                  stopAudioCapture();
+                }
+              }}
+              className={`p-2 rounded-xl text-xs flex items-center gap-1 transition ${
+                isContinuousListening
+                  ? 'bg-violet-500/25 text-violet-300 border border-violet-500/50 shadow-sm shadow-violet-500/20'
+                  : 'text-gray-400 hover:text-gray-200 hover:bg-surface'
+              }`}
+              title={
+                isContinuousListening
+                  ? 'Hands-Free Auto-Listen is ON: DeskPilot listens continuously without clicking (Click to disable)'
+                  : 'Enable Hands-Free Auto-Listen (Continuous Voice Mode): Speak anytime without clicking'
+              }
+            >
+              <Sparkles className={`w-3.5 h-3.5 ${isContinuousListening ? 'text-violet-400 animate-spin' : ''}`} />
+              <span className="hidden sm:inline text-[11px] font-mono">
+                {isContinuousListening ? 'Hands-Free' : 'Auto'}
+              </span>
+            </button>
+
+            {/* Push To Talk / Voice Detection Microphone Button */}
             <button
               type="button"
               onClick={toggleVoice}
@@ -326,13 +404,13 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
                   ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40 animate-pulse'
                   : 'text-gray-400 hover:text-gray-200 hover:bg-surface'
               }`}
-              title="Voice Input (Push to Talk)"
+              title={isListening ? 'Listening (Speak now, auto-executes on silence or click to stop)' : 'Click to Speak (Auto-executes on silence)'}
             >
               {isListening ? (
                 <>
                   <Radio className="w-4 h-4 text-rose-400 animate-ping" />
                   <span className="text-[10px] font-mono text-cyan-300">
-                    {audioLevel > 5 ? `Active (${audioLevel}%)` : 'Listening'}
+                    {audioLevel > 5 ? `Active (${audioLevel}%)` : 'Listening...'}
                   </span>
                 </>
               ) : (

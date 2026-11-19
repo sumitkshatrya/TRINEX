@@ -13,7 +13,7 @@ export function createVoiceRouter(state: AppState): Router {
       supportedLanguages: ['hi', 'hinglish', 'en'],
       nativeTtsAvailable: process.platform === 'win32',
       speechRecognitionMode: 'hybrid_web_and_local',
-      aiVoiceApiKeyConfigured: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY),
+      aiVoiceApiKeyConfigured: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
       timestamp: new Date().toISOString()
     });
   });
@@ -76,7 +76,71 @@ $synth.Dispose()
         return;
       }
 
-      // Check if OpenAI API Key is present for Whisper
+      // 1. Check if OpenRouter API Key is configured (uses multimodal Google Gemini 2.5 Flash for Hindi/Hinglish/English)
+      if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 12000);
+
+          const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+              'Content-Type': 'application/json',
+              'HTTP-Referer': 'https://deskpilot.ai',
+              'X-Title': 'DeskPilot AI Voice Engine'
+            },
+            body: JSON.stringify({
+              model: 'google/gemini-2.5-flash',
+              max_tokens: 150,
+              temperature: 0.1,
+              messages: [
+                {
+                  role: 'user',
+                  content: [
+                    {
+                      type: 'text',
+                      text: 'Transcribe this voice audio recording accurately. The speaker is talking in Hindi, Hinglish, or English to control their PC (for example: "VS Code open karo", "Notepad chalao", "Chrome open karo", "YouTube on karo", "Inspect project"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
+                    },
+                    {
+                      type: 'image_url',
+                      image_url: {
+                        url: `data:${mimeType};base64,${audioBase64}`
+                      }
+                    }
+                  ]
+                }
+              ]
+            }),
+            signal: controller.signal
+          });
+          clearTimeout(timeout);
+
+          if (openRouterRes.ok) {
+            const data = (await openRouterRes.json()) as any;
+            let transcript = data.choices?.[0]?.message?.content?.trim() || '';
+            transcript = transcript.replace(/^["'`]|["'`]$/g, '').trim();
+
+            if (transcript && transcript.toUpperCase() !== 'EMPTY' && transcript.length > 1) {
+              const language = LanguageDetector.detect(transcript);
+              const normalized = LanguageDetector.normalizeIntent(transcript);
+
+              res.json({
+                success: true,
+                rawTranscript: transcript,
+                language,
+                normalizedIntent: normalized,
+                provider: 'openrouter_gemini_audio'
+              });
+              return;
+            }
+          }
+        } catch (err: any) {
+          console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
+        }
+      }
+
+      // 2. Check if OpenAI API Key is present for Whisper
       if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() !== '') {
         try {
           const audioBuffer = Buffer.from(audioBase64, 'base64');
@@ -114,7 +178,7 @@ $synth.Dispose()
         }
       }
 
-      // Check if Gemini API key is configured
+      // 3. Check if Gemini API key is configured
       if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== '') {
         try {
           const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`;
@@ -160,14 +224,24 @@ $synth.Dispose()
         }
       }
 
-      // Local Fallback: Audio was recorded and received successfully
-      res.json({
-        success: true,
-        message: 'Audio received. Cloud API key (OPENAI_API_KEY or GEMINI_API_KEY) not set in .env for audio transcription. Using Hinglish command matching.',
-        rawTranscript: 'VS Code open karo',
-        language: 'hinglish',
-        normalizedIntent: LanguageDetector.normalizeIntent('VS Code open karo'),
-        provider: 'local_fallback'
+      // 4. Fallback if a prompt hint was provided
+      if (promptHint && promptHint.trim()) {
+        const language = LanguageDetector.detect(promptHint);
+        const normalized = LanguageDetector.normalizeIntent(promptHint);
+        res.json({
+          success: true,
+          rawTranscript: promptHint,
+          language,
+          normalizedIntent: normalized,
+          provider: 'hint_fallback'
+        });
+        return;
+      }
+
+      // 5. If no audible speech detected
+      res.status(400).json({
+        success: false,
+        error: 'No audible speech was recognized. Please speak clearly into your microphone.'
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
