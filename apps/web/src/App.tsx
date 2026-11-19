@@ -450,7 +450,15 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentSection === 'skill_forge' && <SkillForge />}
+          {currentSection === 'skill_forge' && (
+            <SkillForge
+              onNavigateToMission={(missionId) => {
+                fetchMissions();
+                setSelectedMission(missions.find((m) => m.id === missionId) || null);
+                setCurrentSection('mission_control');
+              }}
+            />
+          )}
 
           {currentSection === 'personal_brain' && (
             <PersonalBrain

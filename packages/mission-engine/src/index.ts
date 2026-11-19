@@ -115,6 +115,14 @@ export class MissionEngine {
     return count;
   }
 
+  public hydrateMissions(missions: Mission[]): void {
+    for (const m of missions) {
+      if (m && m.id) {
+        this.missions.set(m.id, m);
+      }
+    }
+  }
+
   public listMissions(): Mission[] {
     return Array.from(this.missions.values()).sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()

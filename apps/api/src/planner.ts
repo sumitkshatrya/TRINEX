@@ -71,6 +71,34 @@ export class MissionPlanner {
       };
     }
 
+    // Case 0.5: Trigger Registered Custom Skill (e.g. "run bootstrap skill", "bootstrap environment", "run diagnostic skill")
+    const matchedSkill = this.state.skills?.find(
+      (s) =>
+        lower.includes(s.id.toLowerCase()) ||
+        lower.includes(s.name.toLowerCase()) ||
+        (lower.includes('bootstrap') && s.id.includes('bootstrap')) ||
+        (lower.includes('diagnostic') && s.id.includes('diagnostic'))
+    );
+
+    if (matchedSkill && (lower.includes('skill') || lower.includes('run') || lower.includes('execute') || lower.includes('chalao') || lower.includes('karo'))) {
+      const stepsData: MissionStepDraft[] = matchedSkill.steps.map((st, idx) => ({
+        id: `step_${st.id || idx + 1}`,
+        title: st.name,
+        description: st.description,
+        toolId: st.toolId,
+        parameters: st.parameterTemplate || {},
+        riskLevel: matchedSkill.riskLevel,
+        dependencies: idx > 0 ? [`step_${matchedSkill.steps[idx - 1]!.id || idx}`] : []
+      }));
+
+      return {
+        interpretedIntent: `Execute Skill: "${matchedSkill.name}"`,
+        expectedOutcome: `Complete all ${matchedSkill.steps.length} orchestrated steps for "${matchedSkill.name}"`,
+        overallRiskLevel: matchedSkill.riskLevel,
+        steps: stepsData
+      };
+    }
+
     // Case A: Open Project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code")
     if ((lower.includes('project') || lower.includes('folder')) && (lower.includes('vscode') || lower.includes('vs code') || lower.includes('code'))) {
       return {

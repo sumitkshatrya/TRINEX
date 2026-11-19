@@ -30,6 +30,7 @@ export function createMemoryRouter(state: AppState): Router {
     };
 
     state.memoryEntries.push(entry);
+    state.persistence.saveMemories(state.memoryEntries);
     state.logAudit('user', 'memory:create', key, 'LOW', 'SUCCESS', { category });
     res.status(201).json({ success: true, entry });
   });
@@ -43,6 +44,7 @@ export function createMemoryRouter(state: AppState): Router {
     }
 
     const deleted = state.memoryEntries.splice(index, 1)[0];
+    state.persistence.saveMemories(state.memoryEntries);
     state.logAudit('user', 'memory:delete', id, 'LOW', 'SUCCESS');
     res.json({ success: true, deleted });
   });

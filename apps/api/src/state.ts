@@ -10,9 +10,11 @@ import {
   registerWindowsAgentTools
 } from '@deskpilot/windows-agent';
 import { registerDeveloperAgentTools } from '@deskpilot/developer-agent';
-import { AuditLogEntry, MemoryEntry } from '@deskpilot/shared-types';
+import { AuditLogEntry, MemoryEntry, SkillDefinition } from '@deskpilot/shared-types';
+import { PersistenceManager } from './persistence.js';
 
 export class AppState {
+  public persistence: PersistenceManager;
   public toolRegistry: ToolRegistry;
   public permissionEngine: PermissionEngine;
   public missionEngine: MissionEngine;
@@ -24,8 +26,12 @@ export class AppState {
 
   public auditLogs: AuditLogEntry[] = [];
   public memoryEntries: MemoryEntry[] = [];
+  public skills: SkillDefinition[] = [];
 
   constructor() {
+    this.persistence = new PersistenceManager();
+    const stored = this.persistence.getData();
+
     this.toolRegistry = new ToolRegistry();
     this.permissionEngine = new PermissionEngine();
     this.missionEngine = new MissionEngine(this.toolRegistry, this.permissionEngine);
@@ -34,6 +40,23 @@ export class AppState {
     this.appScanner = new WindowsAppScanner();
     this.processManager = new WindowsProcessManager();
     this.launcher = new WindowsLauncher();
+
+    // Hydrate persisted state
+    this.auditLogs = stored.auditLogs || [];
+    this.memoryEntries = stored.memories || [];
+    this.skills = stored.skills || [];
+
+    // Pre-authorize persisted scopes in PermissionEngine
+    if (stored.preAuthorizedScopes && Array.isArray(stored.preAuthorizedScopes)) {
+      for (const scope of stored.preAuthorizedScopes) {
+        this.permissionEngine.grantPreAuthorization(scope);
+      }
+    }
+
+    // Hydrate persisted missions into MissionEngine
+    if (stored.missions && Array.isArray(stored.missions)) {
+      this.missionEngine.hydrateMissions(stored.missions);
+    }
 
     // Register Tools from Windows Agent
     registerWindowsAgentTools(
@@ -112,18 +135,64 @@ export class AppState {
       }
     );
 
-    // Add initial default memories
-    this.memoryEntries.push({
-      id: 'mem_default_lang',
-      category: 'preference',
-      key: 'preferred_language',
-      content: 'User communicates fluidly in English, Hindi, and Hinglish',
-      source: 'system_default',
-      isUserApproved: true,
-      confidenceScore: 1.0,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
+    // Register composite skills as callable tools in ToolRegistry
+    for (const skill of this.skills) {
+      this.registerSkillAsTool(skill);
+    }
+
+    // Automatically persist missions on any mission engine event
+    this.missionEngine.onEvent(() => {
+      this.persistence.saveMissions(this.missionEngine.listMissions());
     });
+  }
+
+  public registerSkillAsTool(skill: SkillDefinition): void {
+    const toolId = `skill.${skill.id}`;
+    this.toolRegistry.register(
+      {
+        id: toolId,
+        name: skill.name,
+        category: 'developer',
+        description: skill.description,
+        riskLevel: skill.riskLevel,
+        requiredPermissions: skill.requiredPermissions,
+        parameters: skill.inputSchema || {},
+        requiredParameterNames: [],
+        timeoutMs: 60000,
+        isIdempotent: false,
+        requiresVerification: true
+      },
+      async () => {
+        const stepsData = skill.steps.map((st, idx) => ({
+          id: `step_${st.id || idx + 1}`,
+          title: st.name,
+          description: st.description,
+          toolId: st.toolId,
+          parameters: st.parameterTemplate || {},
+          riskLevel: skill.riskLevel,
+          dependencies: idx > 0 ? [`step_${skill.steps[idx - 1]!.id || idx}`] : []
+        }));
+
+        const mission = this.missionEngine.createMission(
+          `Run Composite Skill: ${skill.name}`,
+          `Execute orchestrated skill pipeline "${skill.name}"`,
+          `Complete all ${skill.steps.length} skill actions`,
+          stepsData,
+          skill.riskLevel
+        );
+
+        const executed = await this.missionEngine.runMission(mission.id);
+        return {
+          output: {
+            missionId: executed.id,
+            status: executed.status,
+            completedSteps: executed.steps.filter((s) => s.status === 'completed').length,
+            totalSteps: executed.steps.length
+          },
+          verified: executed.status === 'completed'
+        };
+      }
+    );
   }
 
   public logAudit(
@@ -148,6 +217,7 @@ export class AppState {
     if (this.auditLogs.length > 500) {
       this.auditLogs.pop();
     }
+    this.persistence.saveAuditLogs(this.auditLogs);
     return entry;
   }
 }

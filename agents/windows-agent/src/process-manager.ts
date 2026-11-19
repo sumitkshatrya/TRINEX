@@ -96,6 +96,23 @@ export class WindowsProcessManager {
       } catch {
         // continue
       }
+
+      // Secondary PowerShell fallback: check if process is alive by name
+      try {
+        const { stdout: psOut } = await execAsync(
+          `powershell -NoProfile -Command "Get-Process -Name '${safeName}' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id"`
+        );
+        const parsedPid = parseInt(psOut.trim(), 10);
+        if (parsedPid && !isNaN(parsedPid) && parsedPid > 0) {
+          return {
+            running: true,
+            pid: parsedPid,
+            windowTitle: `${safeName} Active Window`
+          };
+        }
+      } catch {
+        // continue
+      }
     }
 
     return { running: false };

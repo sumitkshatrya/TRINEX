@@ -62,6 +62,7 @@ export function createPermissionsRouter(state: AppState): Router {
       state.permissionEngine.revokePreAuthorization(scope);
     }
 
+    state.persistence.savePreAuthorizedScopes(state.permissionEngine.getPreAuthorizedScopes());
     state.logAudit('user', enabled ? 'permission:grant' : 'permission:revoke', scope, 'MEDIUM', 'SUCCESS');
     res.json({
       success: true,

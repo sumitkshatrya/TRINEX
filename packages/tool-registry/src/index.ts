@@ -34,6 +34,10 @@ export class ToolRegistry {
     return this.tools.get(id);
   }
 
+  public has(id: string): boolean {
+    return this.tools.has(id);
+  }
+
   public list(): ToolDefinition[] {
     return Array.from(this.tools.values()).map((t) => t.definition);
   }
