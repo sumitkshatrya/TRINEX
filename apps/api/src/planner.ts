@@ -18,8 +18,8 @@ export class MissionPlanner {
 
   public async plan(prompt: string): Promise<PlannedMissionDraft> {
     let raw = prompt.trim();
-    // Strip wake word: Trinex / Hey Trinex / Suno Trinex
-    raw = raw.replace(/^(hey|suno|hi|hello)?\s*trinex[,:\s]*/i, '').trim() || raw;
+    // Strip wake word: Trinex / Hey Trinex / Suno Trinex / Trinax
+    raw = raw.replace(/^(hey|suno|hi|hello)?\s*(trinex|trinax|trainex)[,:\s]*/i, '').trim() || raw;
     const language = LanguageDetector.detect(raw);
     const normalized = LanguageDetector.normalizeIntent(raw);
     const lower = raw.toLowerCase();
@@ -99,11 +99,24 @@ export class MissionPlanner {
       };
     }
 
-    // Case A: Open Project in VS Code (e.g. "mera project open karo vscode me", "open this project in vs code")
-    if ((lower.includes('project') || lower.includes('folder')) && (lower.includes('vscode') || lower.includes('vs code') || lower.includes('code'))) {
+    // Case A: Open Project / Folder in VS Code (e.g. "VS Code open karo", "mera project open karo", "folder open karo", "open project in vscode")
+    const isVsCodeRequest =
+      lower.includes('vscode') ||
+      lower.includes('vs code') ||
+      /\bcode\b/.test(lower) ||
+      ((lower.includes('project') || lower.includes('folder')) &&
+        (lower.includes('open') || lower.includes('kholo') || lower.includes('chalao') || lower.includes('launch')));
+
+    if (isVsCodeRequest) {
+      // Check for explicit folder path mentioned in command, else default to project workspace
+      const pathMatch = raw.match(/([a-zA-Z]:\\[^\s"']+)/);
+      const targetFolder = pathMatch
+        ? pathMatch[1]
+        : (process.env.DESKPILOT_PROJECT_DIR || 'D:\\DESKPILOT AI');
+
       return {
-        interpretedIntent: 'Open current project workspace in Visual Studio Code',
-        expectedOutcome: 'Visual Studio Code launches with current project folder loaded in editor',
+        interpretedIntent: `Open project workspace in Visual Studio Code (${targetFolder})`,
+        expectedOutcome: `Visual Studio Code launches with project folder '${targetFolder}' loaded in editor`,
         overallRiskLevel: 'LOW',
         steps: [
           {
@@ -118,9 +131,9 @@ export class MissionPlanner {
           {
             id: 'step_launch',
             title: 'Open Project in VS Code',
-            description: 'Launch VS Code with project folder path',
+            description: `Launch VS Code with project folder '${targetFolder}'`,
             toolId: 'windows.launch_app',
-            parameters: { appNameOrPath: 'code', args: ['.'] },
+            parameters: { appNameOrPath: 'code', args: [targetFolder] },
             riskLevel: 'LOW',
             dependencies: ['step_discover']
           }
@@ -128,16 +141,52 @@ export class MissionPlanner {
       };
     }
 
-    // Case B: Open YouTube or Website in Chrome / Browser (e.g. "chrome me youtube on karo", "youtube open karo")
-    if (lower.includes('youtube') || lower.includes('google.com') || lower.includes('github') || (/https?:\/\//i.test(raw))) {
-      let targetUrl = 'https://www.youtube.com';
-      if (lower.includes('github')) targetUrl = 'https://github.com';
-      else if (lower.includes('google')) targetUrl = 'https://www.google.com';
-      else {
-        const urlMatch = raw.match(/https?:\/\/[^\s]+/i);
-        if (urlMatch) targetUrl = urlMatch[0];
-      }
+    // Case B: Websites, Web Apps & Online Services (e.g. "well found open karo", "chrome me youtube on karo", "chatgpt kholo")
+    const webServices: Record<string, string> = {
+      'well found': 'https://wellfound.com',
+      'wellfound': 'https://wellfound.com',
+      'angellist': 'https://wellfound.com',
+      'angel list': 'https://wellfound.com',
+      'chatgpt': 'https://chatgpt.com',
+      'chat gpt': 'https://chatgpt.com',
+      'claude': 'https://claude.ai',
+      'figma': 'https://www.figma.com',
+      'canva': 'https://www.canva.com',
+      'linkedin': 'https://www.linkedin.com',
+      'twitter': 'https://x.com',
+      'x': 'https://x.com',
+      'netflix': 'https://www.netflix.com',
+      'spotify': 'https://open.spotify.com',
+      'reddit': 'https://www.reddit.com',
+      'whatsapp': 'https://web.whatsapp.com',
+      'discord': 'https://discord.com',
+      'gmail': 'https://mail.google.com',
+      'mail': 'https://mail.google.com',
+      'stackoverflow': 'https://stackoverflow.com',
+      'youtube': 'https://www.youtube.com',
+      'github': 'https://github.com',
+      'google': 'https://www.google.com'
+    };
 
+    let targetUrl: string | null = null;
+    for (const [key, url] of Object.entries(webServices)) {
+      if (lower.includes(key)) {
+        targetUrl = url;
+        break;
+      }
+    }
+
+    if (!targetUrl) {
+      const urlMatch = raw.match(/https?:\/\/[^\s]+/i);
+      if (urlMatch) {
+        targetUrl = urlMatch[0];
+      } else if (/\b[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)\b/i.test(lower)) {
+        const domainMatch = lower.match(/[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)/i);
+        if (domainMatch) targetUrl = `https://${domainMatch[0]}`;
+      }
+    }
+
+    if (targetUrl) {
       const useChrome = lower.includes('chrome');
       return {
         interpretedIntent: `Open ${targetUrl} in ${useChrome ? 'Google Chrome' : 'browser'}`,

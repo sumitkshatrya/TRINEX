@@ -12,22 +12,58 @@ const execAsync = promisify(exec);
 async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanner): Promise<string> {
   const trimmed = query.trim().replace(/^"|"$/g, '');
 
-  // 1. URLs (e.g. https://www.youtube.com, youtube.com)
+  // 0. Security check: Reject command injection characters
+  if (/[;&|><`$]/.test(trimmed)) {
+    throw new Error('Security violation: Path contains illegal shell meta-characters');
+  }
+
+  // 1. Direct URLs (e.g. https://www.youtube.com, youtube.com)
   if (/^https?:\/\//i.test(trimmed)) {
     return trimmed;
   }
-  if (/^(www\.)?[a-zA-Z0-9-]+\.(com|org|net|io|in|co)/i.test(trimmed)) {
+  if (/^(www\.)?[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)/i.test(trimmed)) {
     return `https://${trimmed}`;
   }
 
-  // 2. Existing path on disk
+  // 2. Existing path or directory on disk
   if (path.isAbsolute(trimmed) && fs.existsSync(trimmed)) {
     return trimmed;
   }
 
   const clean = trimmed.replace(/\.exe$/i, '').trim().toLowerCase();
 
-  // 3. Common system applications (instant resolution)
+  // 3. Known Web Applications & Services (e.g. well found, chatgpt, figma, etc.)
+  const knownWebServices: Record<string, string> = {
+    'well found': 'https://wellfound.com',
+    'wellfound': 'https://wellfound.com',
+    'angellist': 'https://wellfound.com',
+    'angel list': 'https://wellfound.com',
+    'youtube': 'https://www.youtube.com',
+    'google': 'https://www.google.com',
+    'github': 'https://github.com',
+    'chatgpt': 'https://chatgpt.com',
+    'chat gpt': 'https://chatgpt.com',
+    'claude': 'https://claude.ai',
+    'figma': 'https://www.figma.com',
+    'canva': 'https://www.canva.com',
+    'linkedin': 'https://www.linkedin.com',
+    'twitter': 'https://x.com',
+    'x': 'https://x.com',
+    'netflix': 'https://www.netflix.com',
+    'spotify': 'https://open.spotify.com',
+    'reddit': 'https://www.reddit.com',
+    'whatsapp': 'https://web.whatsapp.com',
+    'discord': 'https://discord.com',
+    'gmail': 'https://mail.google.com',
+    'mail': 'https://mail.google.com',
+    'stackoverflow': 'https://stackoverflow.com'
+  };
+
+  if (knownWebServices[clean]) {
+    return knownWebServices[clean];
+  }
+
+  // 4. Common system applications (instant resolution)
   const commonMap: Record<string, string> = {
     notepad: 'C:\\Windows\\System32\\notepad.exe',
     calc: 'C:\\Windows\\System32\\calc.exe',
@@ -47,21 +83,24 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     return commonMap[clean];
   }
 
+  // 5. Visual Studio Code resolution
   if (clean === 'code' || clean === 'vscode' || clean === 'vs code' || clean === 'visual studio code') {
     const localCode = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'Code.exe');
     if (fs.existsSync(localCode)) return localCode;
     const localCmd = path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Microsoft VS Code', 'bin', 'code.cmd');
     if (fs.existsSync(localCmd)) return localCmd;
+    const progCode = 'C:\\Program Files\\Microsoft VS Code\\Code.exe';
+    if (fs.existsSync(progCode)) return progCode;
   }
 
-  // 4. PATH lookup with where.exe
+  // 6. PATH lookup with where.exe
   try {
     const { stdout } = await execAsync(`where.exe ${clean}.exe 2>nul || where.exe ${clean} 2>nul`);
     const line = stdout.split(/\r?\n/)[0]?.trim();
     if (line && fs.existsSync(line)) return line;
   } catch {}
 
-  // 5. Scanner lookup
+  // 7. Scanner lookup in installed Windows applications
   const apps = await scanner.scan(false);
   const found = apps.find(
     (a) =>
@@ -69,8 +108,13 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
       a.aliases.some((alias) => alias.toLowerCase() === clean) ||
       a.name.toLowerCase().includes(clean)
   );
-  if (found && found.executablePath) {
+  if (found && found.executablePath && fs.existsSync(found.executablePath)) {
     return found.executablePath;
+  }
+
+  // 8. If clean has an internet domain extension, resolve as URL
+  if (/\.(com|org|net|io|in|co|ai|app|dev)$/i.test(clean)) {
+    return `https://${clean}`;
   }
 
   return trimmed;
@@ -148,7 +192,25 @@ export function registerWindowsAgentTools(
     },
     async (params) => {
       const query = String(params.appNameOrPath).trim();
-      const args = Array.isArray(params.args) ? params.args : [];
+      let args = Array.isArray(params.args) ? params.args : [];
+
+      // If opening VS Code and no arguments provided (or '.' provided), default to current workspace project directory!
+      const isVsCode =
+        query.toLowerCase() === 'code' ||
+        query.toLowerCase() === 'vscode' ||
+        query.toLowerCase() === 'vs code' ||
+        query.toLowerCase() === 'visual studio code';
+
+      if (isVsCode && (args.length === 0 || args[0] === '.')) {
+        const root =
+          process.env.DESKPILOT_PROJECT_DIR ||
+          (fs.existsSync('D:\\DESKPILOT AI')
+            ? 'D:\\DESKPILOT AI'
+            : process.cwd().includes('apps')
+            ? path.resolve(process.cwd(), '../..')
+            : process.cwd());
+        args = [root];
+      }
 
       // Resolve application, website, or path dynamically
       const targetPath = await resolveApplicationOrPath(query, scanner);

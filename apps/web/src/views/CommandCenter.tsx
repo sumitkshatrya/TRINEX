@@ -54,6 +54,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
   const lastSpeechTimeRef = useRef<number>(0);
   const isProcessingRef = useRef<boolean>(false);
   const handsFreeRef = useRef<boolean>(true);
+  const speechRecognitionRef = useRef<any>(null);
 
   const getApiBase = () => {
     return typeof location !== 'undefined' && (location.protocol === 'file:' || location.port === '5173')
@@ -209,13 +210,20 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           if (heard) {
             const clean = heard.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
 
-            // Wake-word only detection
+            // Wake-word only detection (Supports Trinex and phonetic Trinax/Trainex)
             const isWakeWordOnly =
               clean === 'hey trinex' ||
               clean === 'trinex' ||
               clean === 'suno trinex' ||
               clean === 'hi trinex' ||
-              clean === 'hello trinex';
+              clean === 'hello trinex' ||
+              clean === 'hey trinax' ||
+              clean === 'trinax' ||
+              clean === 'suno trinax' ||
+              clean === 'hi trinax' ||
+              clean === 'hello trinax' ||
+              clean === 'hey trainex' ||
+              clean === 'trainex';
 
             if (isWakeWordOnly) {
               playWakeChime();
@@ -325,6 +333,96 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     animFrameRef.current = requestAnimationFrame(tick);
   };
 
+  // Web Speech Recognition Engine (for instant live typing & wake words)
+  const initSpeechRecognition = () => {
+    if (typeof window === 'undefined') return;
+    const SpeechRecognitionClass =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionClass) return;
+
+    try {
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.abort();
+        } catch {}
+      }
+
+      const recognition = new SpeechRecognitionClass();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = 'en-IN';
+
+      recognition.onresult = (event: any) => {
+        let interimText = '';
+        let finalText = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const item = event.results[i];
+          if (item.isFinal) {
+            finalText += item[0].transcript;
+          } else {
+            interimText += item[0].transcript;
+          }
+        }
+
+        const currentSpeech = (finalText || interimText).trim();
+        if (currentSpeech) {
+          setPrompt(currentSpeech);
+          setVoiceFeedbackText(`Listening: "${currentSpeech}"`);
+        }
+
+        if (finalText && finalText.trim().length > 1) {
+          const clean = finalText.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+
+          const isWakeWordOnly =
+            clean === 'hey trinex' ||
+            clean === 'trinex' ||
+            clean === 'suno trinex' ||
+            clean === 'hi trinex' ||
+            clean === 'hello trinex' ||
+            clean === 'hey trinax' ||
+            clean === 'trinax' ||
+            clean === 'suno trinax' ||
+            clean === 'hi trinax' ||
+            clean === 'hello trinax' ||
+            clean === 'hey trainex' ||
+            clean === 'trainex';
+
+          if (isWakeWordOnly) {
+            playWakeChime();
+            setVoiceFeedbackText('TRINEX: Haan boliye! (I am listening, what should I do?)');
+            speak('Yes, I am listening');
+            setPrompt('');
+          } else {
+            playExecuteChime();
+            setVoiceFeedbackText(`Executing: "${finalText.trim()}"...`);
+            handleSubmit(undefined, finalText.trim());
+          }
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        if (e.error !== 'no-speech' && e.error !== 'aborted') {
+          console.warn('[WebSpeech] Recognition notice:', e.error);
+        }
+      };
+
+      recognition.onend = () => {
+        if (handsFreeRef.current) {
+          try {
+            recognition.start();
+          } catch {}
+        }
+      };
+
+      recognition.start();
+      speechRecognitionRef.current = recognition;
+    } catch (err: any) {
+      console.warn('[WebSpeech] Speech recognition notice:', err.message);
+    }
+  };
+
   // Initialize Microphone & Web Audio Engine
   const initHandsFreeMic = async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) return;
@@ -353,6 +451,7 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
       }
 
       startContinuousVadLoop();
+      initSpeechRecognition();
     } catch (err: any) {
       console.warn('[Hands-Free] Mic access notice:', err?.message || err);
     }
@@ -360,6 +459,12 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
 
   // Stop Hands-Free Audio
   const stopHandsFree = () => {
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.abort();
+      } catch {}
+      speechRecognitionRef.current = null;
+    }
     if (animFrameRef.current) {
       cancelAnimationFrame(animFrameRef.current);
       animFrameRef.current = null;

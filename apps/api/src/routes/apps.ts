@@ -59,15 +59,33 @@ export function createAppsRouter(state: AppState): Router {
 
   // Directly launch an app through local agent and verify
   router.post('/apps/launch', async (req, res) => {
+    if (!req.body || typeof req.body !== 'object') {
+      return res.status(400).json({ success: false, error: 'Request body must be a valid JSON object' });
+    }
+
     const { appNameOrPath, args } = req.body;
-    if (!appNameOrPath) {
-      return res.status(400).json({ success: false, error: 'appNameOrPath is required' });
+    if (!appNameOrPath || typeof appNameOrPath !== 'string' || appNameOrPath.trim() === '') {
+      return res.status(400).json({ success: false, error: 'appNameOrPath must be a non-empty string' });
+    }
+
+    if (args !== undefined && !Array.isArray(args)) {
+      return res.status(400).json({ success: false, error: 'args must be an array of strings' });
+    }
+
+    const trimmedApp = appNameOrPath.trim();
+    const isUrl = /^https?:\/\//i.test(trimmedApp);
+    if (!isUrl && /[;&|><`$]/.test(trimmedApp)) {
+      return res.status(400).json({
+        success: false,
+        error: 'Security violation: appNameOrPath contains illegal shell characters'
+      });
     }
 
     try {
+      const sanitizedArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];
       const execResult = await state.toolRegistry.execute(
         'windows.launch_app',
-        { appNameOrPath, args: args || [] },
+        { appNameOrPath: trimmedApp, args: sanitizedArgs },
         { missionId: 'manual_launch', stepId: 'step_manual', caller: 'user', confirmedByHuman: true },
         state.permissionEngine
       );
@@ -75,11 +93,15 @@ export function createAppsRouter(state: AppState): Router {
       state.logAudit(
         'user',
         'apps:launch',
-        appNameOrPath,
+        trimmedApp,
         'LOW',
         execResult.success ? 'SUCCESS' : 'FAILURE',
         { output: execResult.output, error: execResult.error }
       );
+
+      if (!execResult.success) {
+        return res.status(422).json(execResult);
+      }
 
       res.json(execResult);
     } catch (err: any) {

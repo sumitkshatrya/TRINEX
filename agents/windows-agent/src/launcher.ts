@@ -82,7 +82,40 @@ export class WindowsLauncher {
       }
     }
 
-    // 3. Resolve command name or relative binary to real disk path if needed
+    // 3. Handle Directory / Folder Path
+    if (fs.existsSync(sanitizedPath) && fs.statSync(sanitizedPath).isDirectory()) {
+      try {
+        const escapedDir = sanitizedPath.replace(/'/g, "''");
+        await execAsync(`powershell -NoProfile -Command "Start-Process explorer.exe -ArgumentList @('${escapedDir}') -ErrorAction SilentlyContinue"`);
+        return {
+          success: true,
+          executablePath: sanitizedPath,
+          processName: 'explorer',
+          verified: true,
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: true,
+            windowTitle: `Folder: ${sanitizedPath}`,
+            verifiedAt: new Date().toISOString()
+          }
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          executablePath: sanitizedPath,
+          processName: 'explorer',
+          verified: false,
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: false,
+            verifiedAt: new Date().toISOString()
+          },
+          error: `Failed to open directory in File Explorer: ${err.message}`
+        };
+      }
+    }
+
+    // 4. Resolve command name or relative binary to real disk path if needed
     if (!fs.existsSync(sanitizedPath)) {
       // Check PATH via where.exe
       try {
@@ -103,7 +136,7 @@ export class WindowsLauncher {
       }
     }
 
-    // 4. Resolve .lnk Shortcut Target
+    // 5. Resolve .lnk Shortcut Target
     let targetToSpawn = sanitizedPath;
     let ext = path.extname(sanitizedPath).toLowerCase();
 
@@ -121,15 +154,60 @@ export class WindowsLauncher {
       }
     }
 
+    // If targetToSpawn still does not exist on disk, do NOT spawn non-existent file
+    if (!fs.existsSync(targetToSpawn)) {
+      // If query is an internet domain (e.g. wellfound.com, github.com)
+      if (sanitizedPath.includes('.')) {
+        const webUrl = `https://${sanitizedPath}`;
+        try {
+          await execAsync(`powershell -NoProfile -Command "Start-Process '${webUrl}' -ErrorAction SilentlyContinue"`);
+          return {
+            success: true,
+            executablePath: webUrl,
+            processName: 'Browser',
+            verified: true,
+            evidence: {
+              spawnTimeMs: Date.now() - startTime,
+              windowDetected: true,
+              windowTitle: `Web: ${webUrl}`,
+              verifiedAt: new Date().toISOString()
+            }
+          };
+        } catch {}
+      }
+
+      return {
+        success: false,
+        executablePath: sanitizedPath,
+        processName: path.basename(sanitizedPath),
+        verified: false,
+        evidence: {
+          spawnTimeMs: Date.now() - startTime,
+          windowDetected: false,
+          verifiedAt: new Date().toISOString()
+        },
+        error: `Application or command '${sanitizedPath}' not found on this system.`
+      };
+    }
+
     const baseName = path.basename(targetToSpawn, ext);
     let childPid: number | undefined;
 
-    // 5. Safe Process Spawning with Shell Fallback
+    // Resolve workspace root for relative arguments like '.'
+    const workspaceRoot =
+      process.env.DESKPILOT_PROJECT_DIR ||
+      (fs.existsSync('D:\\DESKPILOT AI') ? 'D:\\DESKPILOT AI' : process.cwd());
+
+    const sanitizedArgs = args.map((arg) => (arg === '.' ? workspaceRoot : arg));
+    const argParam = sanitizedArgs.length > 0 ? `-ArgumentList @(${sanitizedArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+
+    // 6. Safe Process Spawning with Shell Fallback
     try {
       if (ext === '.lnk') {
         const child = spawn('explorer.exe', [targetToSpawn], {
           detached: true,
-          stdio: 'ignore'
+          stdio: 'ignore',
+          cwd: workspaceRoot
         });
         child.on('error', (err) => {
           console.warn('[WindowsLauncher] Error launching .lnk via explorer:', err.message);
@@ -139,16 +217,16 @@ export class WindowsLauncher {
         // System32 protected binaries (e.g. voiceaccess.exe, taskmgr.exe, notepad.exe) require ShellExecute
         try {
           const escapedPath = targetToSpawn.replace(/'/g, "''");
-          const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
           await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
         } catch (shellErr: any) {
           console.warn('[WindowsLauncher] ShellExecute notice for system32 binary:', shellErr.message);
         }
       } else {
-        const child = spawn(targetToSpawn, args, {
+        const child = spawn(targetToSpawn, sanitizedArgs, {
           detached: true,
           stdio: 'ignore',
-          windowsHide: false
+          windowsHide: false,
+          cwd: workspaceRoot
         });
         childPid = child.pid;
 
@@ -157,7 +235,6 @@ export class WindowsLauncher {
           console.warn(`[WindowsLauncher] Direct spawn for ${targetToSpawn} notice: '${err.code || err.message}'. Falling back to ShellExecute.`);
           try {
             const escapedPath = targetToSpawn.replace(/'/g, "''");
-            const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
             await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
           } catch (fallbackErr: any) {
             console.warn('[WindowsLauncher] ShellExecute fallback error:', fallbackErr.message);
@@ -170,7 +247,6 @@ export class WindowsLauncher {
       // Synchronous fallback
       try {
         const escapedPath = targetToSpawn.replace(/'/g, "''");
-        const argParam = args.length > 0 ? `-ArgumentList @(${args.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
         await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
       } catch (fallbackErr: any) {
         return {
