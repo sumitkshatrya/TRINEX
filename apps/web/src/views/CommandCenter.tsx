@@ -731,6 +731,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           </span>
           {[
             { label: 'VS Code open karo', icon: '💻' },
+            { label: 'Wellfound par job search aur auto apply karo', icon: '🚀' },
+            { label: 'LinkedIn par React developer job dhundo', icon: '💼' },
             { label: 'Notepad chalao', icon: '📝' },
             { label: 'Wellfound open karo', icon: '🌐' },
             { label: 'Chrome me YouTube on karo', icon: '🎥' },

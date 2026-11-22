@@ -141,6 +141,106 @@ export class MissionPlanner {
       };
     }
 
+    // Case A.5: Universal In-Browser Automation (Click, Type, Form Fill)
+    if (
+      (lower.includes('click') || lower.includes('dabao') || lower.includes('type') || lower.includes('fill') || lower.includes('bharo')) &&
+      (lower.includes('button') || lower.includes('link') || lower.includes('form') || lower.includes('input') || lower.includes('website') || lower.includes('page') || lower.includes('par'))
+    ) {
+      const isClick = lower.includes('click') || lower.includes('dabao');
+      let targetElement = 'button';
+
+      // 1. Hinglish pattern: "[Target] (button/link)? (par|pe)? click (karo)?"
+      const hinglishMatch = raw.match(/(.+?)\s*(?:button|link)?\s*(?:par|pe)?\s*(?:click|dabao)\s*(?:karo|do)?/i);
+      // 2. English pattern: "click (on)? [Target] (button)?"
+      const englishMatch = raw.match(/(?:click|dabao|type|fill|bharo)\s*(?:on\s+|par\s+|me\s+)?([a-zA-Z0-9_\-\s]+)/i);
+
+      if (hinglishMatch && hinglishMatch[1] && hinglishMatch[1].trim()) {
+        targetElement = hinglishMatch[1].replace(/^(hey|suno|hi|hello)?\s*(trinex|trinax|trainex)[,:\s]*/i, '').trim();
+      } else if (englishMatch && englishMatch[1]) {
+        targetElement = englishMatch[1].replace(/\s*(button|link|input|par|karo)\s*/gi, '').trim() || 'button';
+      }
+
+      return {
+        interpretedIntent: isClick
+          ? `Click element matching '${targetElement}' on current web page`
+          : `Fill input '${targetElement}' on current web page`,
+        expectedOutcome: isClick
+          ? `Button or element '${targetElement}' is clicked`
+          : `Input '${targetElement}' is populated`,
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_browser_action',
+            title: isClick ? `Click ${targetElement}` : `Fill ${targetElement}`,
+            description: `Execute in-page DOM interaction on active browser tab`,
+            toolId: 'browser.interact',
+            parameters: {
+              action: isClick ? 'click' : 'type',
+              target: targetElement,
+              value: isClick ? undefined : 'DeskPilot AI Input'
+            },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // Case A.6: Autonomous Web Job Search & Auto-Apply (e.g. "Wellfound par frontend developer job search karo aur auto apply karo")
+    if (
+      (lower.includes('job') || lower.includes('naukri') || lower.includes('career') || lower.includes('auto apply') || lower.includes('auto applied')) &&
+      (lower.includes('search') || lower.includes('dhundo') || lower.includes('kholo') || lower.includes('apply') || lower.includes('applied') || lower.includes('bhejo'))
+    ) {
+      let platform = 'wellfound';
+      if (lower.includes('linkedin')) platform = 'linkedin';
+      else if (lower.includes('indeed')) platform = 'indeed';
+      else if (lower.includes('internshala')) platform = 'internshala';
+
+      let roleQuery = 'Frontend Developer';
+      const roleMatch = raw.match(/(frontend|backend|full\s*stack|react|node|python|ai|ml|software|developer|engineer|designer)\s*(developer|engineer|intern)?/i);
+      if (roleMatch) {
+        roleQuery = roleMatch[0].trim();
+      }
+
+      const wantsApply = lower.includes('apply') || lower.includes('applied') || lower.includes('bhejo');
+
+      const steps: MissionStepDraft[] = [
+        {
+          id: 'step_job_search',
+          title: `Search ${roleQuery} Jobs on ${platform.toUpperCase()}`,
+          description: `Navigate to ${platform.toUpperCase()} and search for active ${roleQuery} openings`,
+          toolId: 'browser.search_jobs',
+          parameters: { platform, roleQuery, location: 'Remote' },
+          riskLevel: 'LOW',
+          dependencies: []
+        }
+      ];
+
+      if (wantsApply) {
+        steps.push({
+          id: 'step_job_apply',
+          title: `Auto-Apply to Verified ${roleQuery} Roles`,
+          description: `Automatically submit applications to matching ${roleQuery} openings on ${platform.toUpperCase()}`,
+          toolId: 'browser.auto_apply_job',
+          parameters: { platform, jobTitleOrUrl: roleQuery },
+          riskLevel: 'HIGH',
+          requiresConfirmation: true,
+          dependencies: ['step_job_search']
+        });
+      }
+
+      return {
+        interpretedIntent: wantsApply
+          ? `Search and autonomously apply to ${roleQuery} jobs on ${platform.toUpperCase()}`
+          : `Search for ${roleQuery} jobs on ${platform.toUpperCase()}`,
+        expectedOutcome: wantsApply
+          ? `Matching ${roleQuery} jobs are discovered and candidate application is queued/submitted`
+          : `List of active ${roleQuery} opportunities retrieved and displayed`,
+        overallRiskLevel: wantsApply ? 'HIGH' : 'LOW',
+        steps
+      };
+    }
+
     // Case B: Websites, Web Apps & Online Services (e.g. "well found open karo", "chrome me youtube on karo", "chatgpt kholo")
     const webServices: Record<string, string> = {
       'well found': 'https://wellfound.com',

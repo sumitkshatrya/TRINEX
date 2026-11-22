@@ -10,6 +10,7 @@ import {
   registerWindowsAgentTools
 } from '@deskpilot/windows-agent';
 import { registerDeveloperAgentTools } from '@deskpilot/developer-agent';
+import { registerBrowserAgentTools } from '@deskpilot/browser-agent';
 import { AuditLogEntry, MemoryEntry, SkillDefinition } from '@deskpilot/shared-types';
 import { PersistenceManager } from './persistence.js';
 
@@ -68,6 +69,9 @@ export class AppState {
 
     // Register Tools from Developer Agent
     registerDeveloperAgentTools(this.toolRegistry, this.secretManager);
+
+    // Register Tools from Browser Agent (Web Automation, Job Search & Auto-Apply)
+    registerBrowserAgentTools(this.toolRegistry);
 
     // Register Mission Management Tools
     this.toolRegistry.register(

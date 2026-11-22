@@ -57,4 +57,34 @@ describe('Language Engine & Mission Planner Tests', () => {
     assert.strictEqual(plan.overallRiskLevel, 'MEDIUM');
     assert.strictEqual(plan.steps[0]?.toolId, 'security.generate_secret');
   });
+
+  test('should plan job search and auto-apply on Wellfound', async () => {
+    const plan = await planner.plan('Trinex, Wellfound par frontend developer job search karo aur auto apply karo');
+
+    assert.strictEqual(plan.overallRiskLevel, 'HIGH');
+    assert.strictEqual(plan.steps.length, 2);
+    assert.strictEqual(plan.steps[0]?.toolId, 'browser.search_jobs');
+    assert.strictEqual(plan.steps[0]?.parameters.platform, 'wellfound');
+    assert.match(plan.steps[0]?.parameters.roleQuery, /frontend/i);
+
+    assert.strictEqual(plan.steps[1]?.toolId, 'browser.auto_apply_job');
+    assert.strictEqual(plan.steps[1]?.riskLevel, 'HIGH');
+    assert.ok(plan.steps[1]?.dependencies.includes('step_job_search'));
+  });
+
+  test('should plan job search on LinkedIn', async () => {
+    const plan = await planner.plan('Trinex, LinkedIn par react developer job search karo');
+
+    assert.strictEqual(plan.steps[0]?.toolId, 'browser.search_jobs');
+    assert.strictEqual(plan.steps[0]?.parameters.platform, 'linkedin');
+    assert.match(plan.steps[0]?.parameters.roleQuery, /react/i);
+  });
+
+  test('should plan universal web button click interaction', async () => {
+    const plan = await planner.plan('Trinex, Apply button par click karo');
+
+    assert.strictEqual(plan.steps[0]?.toolId, 'browser.interact');
+    assert.strictEqual(plan.steps[0]?.parameters.action, 'click');
+    assert.match(plan.steps[0]?.parameters.target, /apply/i);
+  });
 });
