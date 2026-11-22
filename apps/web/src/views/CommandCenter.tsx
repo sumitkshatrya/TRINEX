@@ -723,6 +723,36 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
           </div>
         </form>
 
+        {/* Quick Command Suggestions / Action Chips */}
+        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+          <span className="text-[11px] text-gray-500 font-mono flex items-center gap-1 mr-1">
+            <Sparkles className="w-3 h-3 text-cyan-400" />
+            Try commands:
+          </span>
+          {[
+            { label: 'VS Code open karo', icon: '💻' },
+            { label: 'Notepad chalao', icon: '📝' },
+            { label: 'Wellfound open karo', icon: '🌐' },
+            { label: 'Chrome me YouTube on karo', icon: '🎥' },
+            { label: 'Calculator kholo', icon: '🧮' },
+            { label: 'JWT secret generate karo', icon: '🔑' },
+            { label: 'Clear all missions', icon: '🧹' }
+          ].map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => {
+                setPrompt(chip.label);
+                handleSubmit(undefined, chip.label);
+              }}
+              className="text-xs px-2.5 py-1.5 rounded-xl bg-surface/80 hover:bg-surface-elevated border border-border/70 hover:border-cyan-500/40 text-gray-300 hover:text-white transition flex items-center gap-1.5 shadow-sm active:scale-95"
+            >
+              <span>{chip.icon}</span>
+              <span>{chip.label}</span>
+            </button>
+          ))}
+        </div>
+
         {/* Live Voice Status Indicator Bar */}
         {voiceFeedbackText && (
           <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-surface border border-border text-[11px] text-gray-300 animate-fade-in">

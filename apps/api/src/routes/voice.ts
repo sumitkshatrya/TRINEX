@@ -92,7 +92,7 @@ $synth.Dispose()
             },
             body: JSON.stringify({
               model: 'google/gemini-2.5-flash',
-              max_tokens: 150,
+              max_tokens: 80,
               temperature: 0.1,
               messages: [
                 {
@@ -134,6 +134,9 @@ $synth.Dispose()
               });
               return;
             }
+          } else {
+            const errData = await openRouterRes.json().catch(() => ({}));
+            console.warn('[Voice API] OpenRouter transcription notice:', openRouterRes.status, errData);
           }
         } catch (err: any) {
           console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
