@@ -1,6 +1,13 @@
 import express from 'express';
+import { z } from 'zod';
 import { AppState } from '../state.js';
 import { SkillDefinition, SkillDefinitionSchema } from '@deskpilot/shared-types';
+import { validateBody } from '../middleware/validation.js';
+
+const MarketplaceInstallSchema = z.object({
+  marketplaceSkillId: z.string().min(1, 'marketplaceSkillId is required'),
+  skill: SkillDefinitionSchema
+});
 
 export function createSkillsRouter(state: AppState): express.Router {
   const router = express.Router();
@@ -13,7 +20,40 @@ export function createSkillsRouter(state: AppState): express.Router {
     });
   });
 
-  // 2. Get Single Skill
+  // 2. Install Skill from Marketplace (registered before :id parameterized routes)
+  router.post('/skills/marketplace/install', validateBody(MarketplaceInstallSchema), (req, res) => {
+    try {
+      const { marketplaceSkillId, skill } = req.body as z.infer<typeof MarketplaceInstallSchema>;
+
+      const existingIdx = state.skills.findIndex((s) => s.id === skill.id);
+      if (existingIdx >= 0) {
+        state.skills[existingIdx] = skill;
+      } else {
+        state.skills.unshift(skill);
+      }
+
+      state.registerSkillAsTool(skill);
+      state.persistence.saveSkills(state.skills);
+
+      const installed = state.persistence.getData().installedMarketplaceSkillIds;
+      if (!installed.includes(marketplaceSkillId)) {
+        installed.push(marketplaceSkillId);
+        state.persistence.saveInstalledMarketplaceSkillIds(installed);
+      }
+
+      state.logAudit('user', 'INSTALL_MARKETPLACE_SKILL', marketplaceSkillId, skill.riskLevel, 'SUCCESS');
+
+      res.json({
+        success: true,
+        skill,
+        installedMarketplaceSkillIds: installed
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  // 3. Get Single Skill
   router.get('/skills/:id', (req, res) => {
     const skill = state.skills.find((s) => s.id === req.params.id);
     if (!skill) {
@@ -121,6 +161,7 @@ export function createSkillsRouter(state: AppState): express.Router {
         return res.status(404).json({ success: false, error: 'Skill not found' });
       }
 
+      state.toolRegistry.unregister(`skill.${targetId}`);
       state.persistence.saveSkills(state.skills);
 
       state.logAudit('user', 'DELETE_SKILL', targetId, 'LOW', 'SUCCESS');
@@ -128,42 +169,6 @@ export function createSkillsRouter(state: AppState): express.Router {
       res.json({
         success: true,
         message: `Skill ${targetId} removed successfully`
-      });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
-    }
-  });
-
-  // 6. Install Skill from Marketplace
-  router.post('/skills/marketplace/install', (req, res) => {
-    try {
-      const { marketplaceSkillId, skill } = req.body;
-      if (!marketplaceSkillId || !skill) {
-        return res.status(400).json({ success: false, error: 'Missing marketplaceSkillId or skill payload' });
-      }
-
-      const existingIdx = state.skills.findIndex((s) => s.id === skill.id);
-      if (existingIdx >= 0) {
-        state.skills[existingIdx] = skill;
-      } else {
-        state.skills.unshift(skill);
-      }
-
-      state.registerSkillAsTool(skill);
-      state.persistence.saveSkills(state.skills);
-
-      const installed = state.persistence.getData().installedMarketplaceSkillIds;
-      if (!installed.includes(marketplaceSkillId)) {
-        installed.push(marketplaceSkillId);
-        state.persistence.saveInstalledMarketplaceSkillIds(installed);
-      }
-
-      state.logAudit('user', 'INSTALL_MARKETPLACE_SKILL', marketplaceSkillId, skill.riskLevel, 'SUCCESS');
-
-      res.json({
-        success: true,
-        skill,
-        installedMarketplaceSkillIds: installed
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });

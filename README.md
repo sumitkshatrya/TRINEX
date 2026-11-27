@@ -1,16 +1,19 @@
-# DeskPilot AI — Your Digital World. One Intelligent Mind.
+# TRINEX — Intelligent Voice-First AI Assistant & Automation Platform
 
-> **Universal AI Digital Environment & Automation Platform for Windows 11, Web & Cross-Device**
+> **TRINEX is an intelligent AI-powered voice-first personal assistant and automation platform for Windows 11, Web & Cross-Device.**
 
-DeskPilot AI is a production-oriented, hybrid AI-powered digital environment and automation platform that acts as an AI Operating System, Universal Automation Agent, and Personal Digital Companion.
+**TRINEX AI** acts as a voice-first AI personal assistant, digital environment navigator, and autonomous execution platform.
 
-Instead of answering user questions with passive chat messages, DeskPilot AI:
-1. **Understands natural-language goals** in Hindi, Hinglish, and English.
-2. **Discovers your digital environment** dynamically (Windows applications, processes, files, projects, repositories, services).
-3. **Prepares dependency-aware execution plans** with verifiable outcomes.
-4. **Enforces risk-based permissions** and interactive confirmation for sensitive operations.
-5. **Executes authorized tools safely** and **verifies actual real-world outcomes**.
-6. **Produces immutable Proof-of-Work evidence** and converts successful workflows into reusable skills.
+Instead of answering user questions with passive chat messages, TRINEX:
+1. **Automatically detects your local timezone** and greets you contextually (morning, afternoon, evening, night) once per session.
+2. **Understands natural-language goals** in Hindi, Hinglish, and English via continuous hands-free voice or text.
+3. **Discovers your digital environment** dynamically (Windows applications, processes, files, projects, repositories, services).
+4. **Prepares dependency-aware execution plans** with verifiable outcomes.
+5. **Enforces risk-based permissions** and interactive confirmation for sensitive operations.
+6. **Executes authorized tools safely** and **verifies actual real-world outcomes**.
+7. **Produces immutable Proof-of-Work evidence** and converts successful workflows into reusable skills.
+
+*(Note: Internal workspace packages remain scoped under `@deskpilot/*` and local persistence uses `data/deskpilot-store.json` for seamless backward compatibility with existing installations.)*
 
 ---
 

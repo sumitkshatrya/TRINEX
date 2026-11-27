@@ -77,6 +77,7 @@ export class WindowsProcessManager {
       candidates.unshift('Spotify');
     }
 
+    // Pass 1: Fast native tasklist check across all candidates (avoids PowerShell cold-start delay)
     for (const name of candidates) {
       const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '');
       if (!safeName) continue;
@@ -96,19 +97,28 @@ export class WindowsProcessManager {
       } catch {
         // continue
       }
+    }
 
-      // Secondary PowerShell fallback: check if process is alive by name
+    // Pass 2: Single batched PowerShell fallback only if tasklist didn't match
+    const safeCandidates = candidates
+      .map((name) => name.replace(/[^a-zA-Z0-9_-]/g, ''))
+      .filter(Boolean);
+    if (safeCandidates.length > 0) {
       try {
+        const namesArg = safeCandidates.map((n) => `'${n}'`).join(',');
         const { stdout: psOut } = await execAsync(
-          `powershell -NoProfile -Command "Get-Process -Name '${safeName}' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Id"`
+          `powershell -NoProfile -Command "Get-Process -Name ${namesArg} -ErrorAction SilentlyContinue | Select-Object -First 1 -Property Id,ProcessName | ConvertTo-Json -Compress"`
         );
-        const parsedPid = parseInt(psOut.trim(), 10);
-        if (parsedPid && !isNaN(parsedPid) && parsedPid > 0) {
-          return {
-            running: true,
-            pid: parsedPid,
-            windowTitle: `${safeName} Active Window`
-          };
+        if (psOut && psOut.trim()) {
+          const parsed = JSON.parse(psOut);
+          const parsedPid = Number(parsed?.Id);
+          if (parsedPid > 0) {
+            return {
+              running: true,
+              pid: parsedPid,
+              windowTitle: `${parsed.ProcessName || safeCandidates[0]} Active Window`
+            };
+          }
         }
       } catch {
         // continue
@@ -119,6 +129,9 @@ export class WindowsProcessManager {
   }
 
   public async focusWindow(pid: number): Promise<boolean> {
+    if (!Number.isInteger(pid) || pid <= 0) {
+      return false;
+    }
     try {
       const psScript = `
         $sig = @'
@@ -142,6 +155,10 @@ export class WindowsProcessManager {
   }
 
   public async closeProcess(pid: number): Promise<boolean> {
+    // Reject invalid, critical OS kernel (<= 4), or self API server PIDs
+    if (!Number.isInteger(pid) || pid <= 4 || pid === process.pid) {
+      return false;
+    }
     try {
       await execAsync(`powershell -NoProfile -Command "Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue"`);
       return true;

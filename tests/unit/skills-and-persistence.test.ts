@@ -62,6 +62,7 @@ describe('Skills Engine & Persistent Storage Tests', () => {
     };
 
     pm.saveSkills([customSkill]);
+    pm.flushSync();
 
     // Instantiate a new PersistenceManager pointing to same directory to verify disk reading
     const pmReloaded = new PersistenceManager(testDir);
@@ -94,5 +95,86 @@ describe('Skills Engine & Persistent Storage Tests', () => {
     assert.strictEqual(plan.steps[0]?.toolId, 'windows.discover_apps');
     assert.strictEqual(plan.steps[1]?.toolId, 'windows.launch_app');
     assert.strictEqual(plan.steps[2]?.toolId, 'security.generate_secret');
+  });
+
+  test('ToolRegistry supports registerOrUpdate and unregister without duplicate errors', () => {
+    const state = new AppState();
+    const skill: SkillDefinition = {
+      id: 'skill_upsert_test',
+      name: 'Upsert Test Skill',
+      description: 'Tests idempotent tool upsert and unregister',
+      version: '1.0.0',
+      category: 'Developer',
+      riskLevel: 'LOW',
+      requiredPermissions: ['apps:discover'],
+      inputSchema: {},
+      outputSchema: {},
+      steps: [
+        {
+          id: 's1',
+          name: 'Scan',
+          toolId: 'windows.discover_apps',
+          parameterTemplate: {},
+          description: 'Scan'
+        }
+      ],
+      status: 'active',
+      author: 'test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+
+    state.registerSkillAsTool(skill);
+    state.registerSkillAsTool({ ...skill, name: 'Upsert Test Skill v2' });
+    assert.strictEqual(state.toolRegistry.get('skill.skill_upsert_test')?.definition.name, 'Upsert Test Skill v2');
+
+    assert.strictEqual(state.toolRegistry.unregister('skill.skill_upsert_test'), true);
+    assert.strictEqual(state.toolRegistry.has('skill.skill_upsert_test'), false);
+  });
+
+  test('MissionEngine keeps cancelled status when cancelled during async step execution', async () => {
+    const state = new AppState();
+    state.toolRegistry.registerOrUpdate(
+      {
+        id: 'test.slow_step',
+        name: 'Slow Step',
+        category: 'system',
+        description: 'Async slow step',
+        riskLevel: 'LOW',
+        requiredPermissions: ['system:diagnostics'],
+        parameters: {},
+        requiredParameterNames: [],
+        timeoutMs: 5000,
+        isIdempotent: true,
+        requiresVerification: false
+      },
+      async () => {
+        await new Promise((r) => setTimeout(r, 40));
+        return { output: { ok: true }, verified: true };
+      }
+    );
+
+    const mission = state.missionEngine.createMission(
+      'Slow mission',
+      'Test cancel during run',
+      'Cancelled',
+      [
+        {
+          id: 's1',
+          title: 'Slow',
+          description: 'Slow',
+          toolId: 'test.slow_step',
+          parameters: {},
+          riskLevel: 'LOW',
+          dependencies: []
+        }
+      ]
+    );
+
+    const runPromise = state.missionEngine.runMission(mission.id);
+    await new Promise((r) => setTimeout(r, 10));
+    state.missionEngine.cancelMission(mission.id, 'Mid-flight cancel');
+    const result = await runPromise;
+    assert.strictEqual(result.status, 'cancelled');
   });
 });

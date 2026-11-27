@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Mission, MemoryEntry, AuditLogEntry, SkillDefinition } from '@deskpilot/shared-types';
+import { Mission, MemoryEntry, AuditLogEntry, SkillDefinition, VoiceConfig } from '@deskpilot/shared-types';
 
 export interface StorageData {
   missions: Mission[];
@@ -9,6 +9,7 @@ export interface StorageData {
   skills: SkillDefinition[];
   preAuthorizedScopes: string[];
   installedMarketplaceSkillIds: string[];
+  voicePreferences?: Record<string, VoiceConfig>;
 }
 
 const DEFAULT_SKILLS: SkillDefinition[] = [
@@ -163,15 +164,19 @@ export class PersistenceManager {
         const parsed = JSON.parse(raw);
         return {
           missions: Array.isArray(parsed.missions) ? parsed.missions : [],
-          memories: Array.isArray(parsed.memories) && parsed.memories.length > 0 ? parsed.memories : DEFAULT_MEMORIES,
+          memories: Array.isArray(parsed.memories) ? parsed.memories : DEFAULT_MEMORIES,
           auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
-          skills: Array.isArray(parsed.skills) && parsed.skills.length > 0 ? parsed.skills : DEFAULT_SKILLS,
+          skills: Array.isArray(parsed.skills) ? parsed.skills : DEFAULT_SKILLS,
           preAuthorizedScopes: Array.isArray(parsed.preAuthorizedScopes)
             ? parsed.preAuthorizedScopes
             : ['apps:discover', 'apps:launch', 'system:diagnostics', 'files:read'],
           installedMarketplaceSkillIds: Array.isArray(parsed.installedMarketplaceSkillIds)
             ? parsed.installedMarketplaceSkillIds
-            : ['market_git_auditor']
+            : ['market_git_auditor'],
+          voicePreferences:
+            parsed.voicePreferences && typeof parsed.voicePreferences === 'object'
+              ? parsed.voicePreferences
+              : {}
         };
       } catch (err: any) {
         console.warn('[PersistenceManager] Corrupted store found, initializing defaults:', err.message);
@@ -184,56 +189,152 @@ export class PersistenceManager {
       auditLogs: [],
       skills: DEFAULT_SKILLS,
       preAuthorizedScopes: ['apps:discover', 'apps:launch', 'system:diagnostics', 'files:read'],
-      installedMarketplaceSkillIds: ['market_git_auditor']
+      installedMarketplaceSkillIds: ['market_git_auditor'],
+      voicePreferences: {}
     };
 
-    this.atomicSave(initialData);
+    this.currentData = initialData;
+    this.flushSync();
     return initialData;
   }
+
+  private saveTimeout: NodeJS.Timeout | null = null;
+  private isSaving = false;
+  private hasPendingWrite = false;
+  private isClosed = false;
+  private activeFlushPromise: Promise<void> | null = null;
 
   public getData(): StorageData {
     return this.currentData;
   }
 
-  private atomicSave(data: StorageData): void {
+  /**
+   * High-throughput asynchronous atomic write with debounce.
+   * Updates memory state immediately (sub-microsecond), coalescing rapid concurrent updates.
+   */
+  public scheduleSave(): void {
+    if (this.isClosed) return;
+    this.hasPendingWrite = true;
+    if (this.saveTimeout) return;
+
+    this.saveTimeout = setTimeout(() => {
+      this.saveTimeout = null;
+      if (!this.isClosed) {
+        this.activeFlushPromise = this.flush().finally(() => {
+          this.activeFlushPromise = null;
+        });
+      }
+    }, 25);
+
+    if (this.saveTimeout.unref) {
+      this.saveTimeout.unref();
+    }
+  }
+
+  public async flush(): Promise<void> {
+    if (this.isClosed || !this.hasPendingWrite || this.isSaving) return;
+    this.isSaving = true;
+    this.hasPendingWrite = false;
+
+    const tmpPath = `${this.filePath}.tmp.${Date.now()}.${Math.random().toString(36).substring(2, 6)}`;
+    try {
+      if (this.isClosed) return;
+      this.ensureDirectory();
+      const payload = JSON.stringify(this.currentData, null, 2);
+      await fs.promises.writeFile(tmpPath, payload, 'utf-8');
+      if (this.isClosed) {
+        await fs.promises.unlink(tmpPath).catch(() => {});
+        return;
+      }
+      await fs.promises.rename(tmpPath, this.filePath);
+    } catch (err: any) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      if (!this.isClosed) {
+        console.error('[PersistenceManager] Async atomic write error:', err.message);
+      }
+    } finally {
+      this.isSaving = false;
+      if (!this.isClosed && this.hasPendingWrite) {
+        this.scheduleSave();
+      }
+    }
+  }
+
+  public flushSync(): void {
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
     try {
       this.ensureDirectory();
-      const tmpPath = `${this.filePath}.tmp.${Date.now()}`;
-      fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
+      const tmpPath = `${this.filePath}.tmp.sync.${Date.now()}`;
+      fs.writeFileSync(tmpPath, JSON.stringify(this.currentData, null, 2), 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
-      this.currentData = data;
+      this.hasPendingWrite = false;
     } catch (err: any) {
-      console.error('[PersistenceManager] Failed atomic write:', err.message);
+      console.error('[PersistenceManager] Sync flush error:', err.message);
     }
+  }
+
+  public async close(): Promise<void> {
+    this.isClosed = true;
+    if (this.saveTimeout) {
+      clearTimeout(this.saveTimeout);
+      this.saveTimeout = null;
+    }
+    if (this.activeFlushPromise) {
+      await this.activeFlushPromise.catch(() => {});
+    }
+    this.flushSync();
   }
 
   public saveMissions(missions: Mission[]): void {
     this.currentData.missions = missions;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
   }
 
   public saveMemories(memories: MemoryEntry[]): void {
     this.currentData.memories = memories;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
   }
 
   public saveAuditLogs(auditLogs: AuditLogEntry[]): void {
     this.currentData.auditLogs = auditLogs;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
   }
 
   public saveSkills(skills: SkillDefinition[]): void {
     this.currentData.skills = skills;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
   }
 
   public savePreAuthorizedScopes(scopes: string[]): void {
     this.currentData.preAuthorizedScopes = scopes;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
   }
 
   public saveInstalledMarketplaceSkillIds(ids: string[]): void {
     this.currentData.installedMarketplaceSkillIds = ids;
-    this.atomicSave(this.currentData);
+    this.scheduleSave();
+  }
+
+  public getVoicePreferences(): Record<string, VoiceConfig> {
+    if (!this.currentData.voicePreferences) {
+      this.currentData.voicePreferences = {};
+    }
+    return this.currentData.voicePreferences;
+  }
+
+  public saveVoicePreference(userId: string, config: VoiceConfig): void {
+    if (
+      userId === '__proto__' ||
+      userId === 'constructor' ||
+      userId === 'prototype'
+    ) {
+      return;
+    }
+    const prefs = this.getVoicePreferences();
+    prefs[userId] = config;
+    this.scheduleSave();
   }
 }

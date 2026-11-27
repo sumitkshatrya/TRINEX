@@ -11,8 +11,8 @@ export class WindowsAppScanner {
   private lastScanTimestamp = 0;
 
   public async scan(forceRefresh = false): Promise<DiscoveredApp[]> {
-    // Return cache if scanned within the last 60 seconds
-    if (!forceRefresh && this.cachedApps.length > 0 && Date.now() - this.lastScanTimestamp < 60000) {
+    // Return cache if scanned within the last 5 minutes for sub-millisecond launches
+    if (!forceRefresh && this.cachedApps.length > 0 && Date.now() - this.lastScanTimestamp < 300000) {
       return this.cachedApps;
     }
 

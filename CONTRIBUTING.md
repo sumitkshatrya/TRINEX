@@ -1,6 +1,6 @@
-# Contributing to DeskPilot AI
+# Contributing to TRINEX
 
-Thank you for contributing to DeskPilot AI!
+Thank you for contributing to TRINEX!
 
 ## Engineering Guidelines
 

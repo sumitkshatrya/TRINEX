@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="trinexGrad" x1="16" y1="16" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8b5cf6"/>
+      <stop offset="50%" stop-color="#06b6d4"/>
+      <stop offset="100%" stop-color="#00f5d4"/>
+    </linearGradient>
+    <radialGradient id="trinexGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#00f5d4" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#0a0c10" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="#0a0c10"/>
+  <circle cx="64" cy="64" r="52" fill="url(#trinexGlow)"/>
+  <circle cx="64" cy="64" r="42" stroke="url(#trinexGrad)" stroke-width="3.5" stroke-opacity="0.9"/>
+  <ellipse cx="64" cy="64" rx="44" ry="18" transform="rotate(-24 64 64)" stroke="#8b5cf6" stroke-width="2.5" stroke-opacity="0.8"/>
+  <path d="M40 46H88M64 46V86" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="64" cy="46" r="4" fill="#00f5d4"/>
+</svg>

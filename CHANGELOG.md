@@ -1,6 +1,13 @@
 # Changelog
 
-All notable changes to **DeskPilot AI** will be documented in this file.
+All notable changes to **TRINEX** (formerly DeskPilot AI) will be documented in this file.
+
+## [0.2.0] - 2026-11-27 — TRINEX Rebranding & Intelligent Timezone Voice Agent
+
+### Added & Changed
+- **Complete Brand Identity Transformation:** Rebranded to **TRINEX** ("TRINEX is an intelligent AI-powered voice-first personal assistant and automation platform") across web UI, PWA manifest, favicon/icon, Electron desktop shell, API health metadata, and documentation while preserving backward-compatible internal `@deskpilot/*` package scopes and store schema.
+- **Automatic Timezone Detection & Time-Based Greetings:** Browser IANA timezone detection (`Intl.DateTimeFormat`) with DST awareness, automatic/manual timezone override, configurable morning/afternoon/evening/night boundaries, and idempotent per-session greeting playback.
+- **Voice & Personalization Settings:** Added speech speed, speech volume, voice output toggle, greeting toggles, and timezone override controls.
 
 ## [0.1.0] - 2026-11-18 — Foundation & Release 1 Vertical Slice
 

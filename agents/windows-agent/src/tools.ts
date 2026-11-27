@@ -4,16 +4,39 @@ import { WindowsProcessManager } from './process-manager.js';
 import { WindowsLauncher } from './launcher.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { exec } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+function resolveWorkspaceRoot(): string {
+  const envRoot = process.env.TRINEX_PROJECT_DIR || process.env.DESKPILOT_PROJECT_DIR;
+  if (envRoot && fs.existsSync(envRoot)) {
+    return path.resolve(envRoot);
+  }
+  let dir = path.resolve(process.cwd());
+  for (let i = 0; i < 6; i++) {
+    if (
+      fs.existsSync(path.join(dir, 'package.json')) &&
+      fs.existsSync(path.join(dir, 'packages')) &&
+      fs.existsSync(path.join(dir, 'apps'))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  if (fs.existsSync('D:\\TRINEX')) return 'D:\\TRINEX';
+  if (fs.existsSync('D:\\DESKPILOT AI')) return 'D:\\DESKPILOT AI';
+  return process.cwd();
+}
 
 async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanner): Promise<string> {
   const trimmed = query.trim().replace(/^"|"$/g, '');
 
   // 0. Security check: Reject command injection characters
-  if (/[;&|><`$]/.test(trimmed)) {
+  if (/[\r\n\0\x00-\x1f]/.test(trimmed) || (!/^https?:\/\//i.test(trimmed) && /[;&|><`$]/.test(trimmed))) {
     throw new Error('Security violation: Path contains illegal shell meta-characters');
   }
 
@@ -32,31 +55,77 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
 
   const clean = trimmed.replace(/\.exe$/i, '').trim().toLowerCase();
 
-  // 3. Known Web Applications & Services (e.g. well found, chatgpt, figma, etc.)
+  // 3. Known Web Applications & Services (e.g. well found, instagram, facebook, chatgpt, figma, etc.)
   const knownWebServices: Record<string, string> = {
     'well found': 'https://wellfound.com',
     'wellfound': 'https://wellfound.com',
     'angellist': 'https://wellfound.com',
     'angel list': 'https://wellfound.com',
+    'instagram': 'https://www.instagram.com',
+    'insta': 'https://www.instagram.com',
+    'facebook': 'https://www.facebook.com',
+    'fb': 'https://www.facebook.com',
+    'threads': 'https://www.threads.net',
+    'snapchat': 'https://web.snapchat.com',
+    'telegram': 'https://web.telegram.org',
+    'pinterest': 'https://www.pinterest.com',
+    'quora': 'https://www.quora.com',
+    'twitch': 'https://www.twitch.tv',
+    'tiktok': 'https://www.tiktok.com',
+    'medium': 'https://medium.com',
     'youtube': 'https://www.youtube.com',
     'google': 'https://www.google.com',
     'github': 'https://github.com',
     'chatgpt': 'https://chatgpt.com',
     'chat gpt': 'https://chatgpt.com',
     'claude': 'https://claude.ai',
+    'gemini': 'https://gemini.google.com',
+    'perplexity': 'https://www.perplexity.ai',
+    'grok': 'https://grok.com',
+    'deepseek': 'https://chat.deepseek.com',
     'figma': 'https://www.figma.com',
     'canva': 'https://www.canva.com',
+    'notion': 'https://www.notion.so',
+    'slack': 'https://app.slack.com',
+    'trello': 'https://trello.com',
+    'zoom': 'https://zoom.us',
+    'google meet': 'https://meet.google.com',
+    'meet': 'https://meet.google.com',
+    'google drive': 'https://drive.google.com',
+    'drive': 'https://drive.google.com',
+    'google docs': 'https://docs.google.com',
+    'google sheets': 'https://sheets.google.com',
+    'google maps': 'https://maps.google.com',
+    'maps': 'https://maps.google.com',
+    'google calendar': 'https://calendar.google.com',
+    'google translate': 'https://translate.google.com',
     'linkedin': 'https://www.linkedin.com',
     'twitter': 'https://x.com',
     'x': 'https://x.com',
     'netflix': 'https://www.netflix.com',
     'spotify': 'https://open.spotify.com',
+    'prime video': 'https://www.primevideo.com',
+    'amazon prime': 'https://www.primevideo.com',
+    'hotstar': 'https://www.hotstar.com',
+    'jiohotstar': 'https://www.hotstar.com',
+    'amazon': 'https://www.amazon.in',
+    'flipkart': 'https://www.flipkart.com',
+    'myntra': 'https://www.myntra.com',
+    'zomato': 'https://www.zomato.com',
+    'swiggy': 'https://www.swiggy.com',
+    'wikipedia': 'https://www.wikipedia.org',
     'reddit': 'https://www.reddit.com',
     'whatsapp': 'https://web.whatsapp.com',
     'discord': 'https://discord.com',
     'gmail': 'https://mail.google.com',
     'mail': 'https://mail.google.com',
-    'stackoverflow': 'https://stackoverflow.com'
+    'stackoverflow': 'https://stackoverflow.com',
+    'stack overflow': 'https://stackoverflow.com',
+    'leetcode': 'https://leetcode.com',
+    'vercel': 'https://vercel.com',
+    'netlify': 'https://app.netlify.com',
+    'supabase': 'https://supabase.com',
+    'firebase': 'https://console.firebase.google.com'
   };
 
   if (knownWebServices[clean]) {
@@ -82,6 +151,16 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
   if (commonMap[clean] && fs.existsSync(commonMap[clean])) {
     return commonMap[clean];
   }
+  if (clean === 'chrome' || clean === 'google chrome') {
+    const chromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe')
+    ];
+    for (const c of chromeCandidates) {
+      if (c && fs.existsSync(c)) return c;
+    }
+  }
 
   // 5. Visual Studio Code resolution
   if (clean === 'code' || clean === 'vscode' || clean === 'vs code' || clean === 'visual studio code') {
@@ -93,12 +172,14 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     if (fs.existsSync(progCode)) return progCode;
   }
 
-  // 6. PATH lookup with where.exe
-  try {
-    const { stdout } = await execAsync(`where.exe ${clean}.exe 2>nul || where.exe ${clean} 2>nul`);
-    const line = stdout.split(/\r?\n/)[0]?.trim();
-    if (line && fs.existsSync(line)) return line;
-  } catch {}
+  // 6. PATH lookup with where.exe (argument array prevents shell injection)
+  for (const candidate of [`${clean}.exe`, clean]) {
+    try {
+      const { stdout } = await execFileAsync('where.exe', [candidate]);
+      const line = stdout.split(/\r?\n/)[0]?.trim();
+      if (line && fs.existsSync(line)) return line;
+    } catch {}
+  }
 
   // 7. Scanner lookup in installed Windows applications
   const apps = await scanner.scan(false);
@@ -202,14 +283,7 @@ export function registerWindowsAgentTools(
         query.toLowerCase() === 'visual studio code';
 
       if (isVsCode && (args.length === 0 || args[0] === '.')) {
-        const root =
-          process.env.DESKPILOT_PROJECT_DIR ||
-          (fs.existsSync('D:\\DESKPILOT AI')
-            ? 'D:\\DESKPILOT AI'
-            : process.cwd().includes('apps')
-            ? path.resolve(process.cwd(), '../..')
-            : process.cwd());
-        args = [root];
+        args = [resolveWorkspaceRoot()];
       }
 
       // Resolve application, website, or path dynamically
@@ -297,6 +371,88 @@ export function registerWindowsAgentTools(
         },
         verified: closed
       };
+    }
+  );
+
+  // 5. Open Folder in Explorer or VS Code
+  registry.register(
+    {
+      id: 'windows.open_folder',
+      name: 'Open Folder in Explorer or VS Code',
+      category: 'desktop',
+      description: 'Opens a folder or workspace in Windows File Explorer or Visual Studio Code',
+      riskLevel: 'LOW',
+      requiredPermissions: ['apps:launch'],
+      parameters: {
+        folderPath: {
+          type: 'string',
+          description: 'Absolute path of directory to open (defaults to current project workspace)',
+          required: false
+        },
+        inVsCode: {
+          type: 'boolean',
+          description: 'If true, opens in Visual Studio Code; if false or omitted, opens in Windows File Explorer',
+          required: false
+        }
+      },
+      requiredParameterNames: [],
+      timeoutMs: 15000,
+      isIdempotent: true,
+      requiresVerification: true
+    },
+    async (params) => {
+      let targetPath = (typeof params.folderPath === 'string' && params.folderPath.trim())
+        ? params.folderPath.trim()
+        : resolveWorkspaceRoot();
+
+      if (/[\r\n\0\x00-\x1f]/.test(targetPath) || /[;&|><`$]/.test(targetPath)) {
+        throw new Error('Security violation: Folder path contains illegal shell characters');
+      }
+
+      if (!fs.existsSync(targetPath)) {
+        const fallbackRoot = resolveWorkspaceRoot();
+        if (fs.existsSync(fallbackRoot)) {
+          targetPath = fallbackRoot;
+        } else {
+          throw new Error(`Directory not found: ${targetPath}`);
+        }
+      }
+
+      const inVsCode = Boolean(params.inVsCode);
+
+      if (inVsCode) {
+        const vscodePath = await resolveApplicationOrPath('code', scanner);
+        const launchResult = await launcher.launch(vscodePath, [targetPath]);
+        return {
+          output: {
+            message: `Opened folder '${targetPath}' in Visual Studio Code`,
+            folderPath: targetPath,
+            target: 'vscode',
+            pid: launchResult.pid
+          },
+          evidence: launchResult.evidence,
+          verified: launchResult.verified
+        };
+      } else {
+        const child = spawn('explorer.exe', [targetPath], {
+          detached: true,
+          stdio: 'ignore'
+        });
+        child.unref();
+        return {
+          output: {
+            message: `Opened folder '${targetPath}' in Windows File Explorer`,
+            folderPath: targetPath,
+            target: 'explorer'
+          },
+          evidence: {
+            folderPath: targetPath,
+            openedAt: new Date().toISOString(),
+            target: 'explorer'
+          },
+          verified: true
+        };
+      }
     }
   );
 }

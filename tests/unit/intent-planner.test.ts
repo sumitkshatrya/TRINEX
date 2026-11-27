@@ -87,4 +87,105 @@ describe('Language Engine & Mission Planner Tests', () => {
     assert.strictEqual(plan.steps[0]?.parameters.action, 'click');
     assert.match(plan.steps[0]?.parameters.target, /apply/i);
   });
+
+  test('should plan windows.open_folder for "mera es project ka folder open karo"', async () => {
+    const plan = await planner.plan('Trinex, mera es project ka folder open karo');
+
+    assert.strictEqual(plan.steps[0]?.toolId, 'windows.open_folder');
+    assert.strictEqual(plan.steps[0]?.parameters.inVsCode, false);
+    assert.ok(
+      typeof plan.steps[0]?.parameters.folderPath === 'string' &&
+        (plan.steps[0].parameters.folderPath.includes('TRINEX') ||
+          plan.steps[0].parameters.folderPath.includes('DESKPILOT AI'))
+    );
+  });
+
+  test('should plan market demand analysis for "pura project read karo aur batao market demand par kya add karna chahiye"', async () => {
+    const plan = await planner.plan('Trinex, pura project read karo aur batao market demand par kya add karna chahiye');
+
+    assert.strictEqual(plan.steps[0]?.toolId, 'architect.analyze_market_demand');
+    assert.strictEqual(plan.overallRiskLevel, 'LOW');
+  });
+
+  test('should plan autonomous project evolution for "project me market demand features add karo"', async () => {
+    const plan = await planner.plan('Trinex, project me market demand features add karo');
+
+    assert.strictEqual(plan.steps[0]?.toolId, 'architect.analyze_market_demand');
+    assert.strictEqual(plan.steps[1]?.toolId, 'architect.evolve_project');
+    assert.strictEqual(plan.steps[1]?.riskLevel, 'MEDIUM');
+  });
+
+  test('BrowserController safely resolves web apps and prevents ENOENT injection', async () => {
+    const { BrowserController } = await import('../../agents/browser-agent/src/browser-controller.js');
+    const controller = new BrowserController();
+
+    assert.strictEqual(controller.resolveSafeWebUrl('well found'), 'https://wellfound.com');
+    assert.strictEqual(controller.resolveSafeWebUrl('wellfound'), 'https://wellfound.com');
+    assert.strictEqual(controller.resolveSafeWebUrl('linkedin'), 'https://www.linkedin.com');
+    assert.strictEqual(controller.resolveSafeWebUrl('github.com'), 'https://github.com');
+    assert.strictEqual(controller.resolveSafeWebUrl('https://custom.site/api'), 'https://custom.site/api');
+    assert.ok(controller.resolveSafeWebUrl('search react jobs').startsWith('https://www.google.com/search?q='));
+  });
+
+  test('should NOT falsely route words containing "x" (e.g. excel, text) to x.com', async () => {
+    const excelPlan = await planner.plan('Excel open karo');
+    assert.strictEqual(excelPlan.steps[1]?.toolId, 'windows.launch_app');
+    assert.notStrictEqual(excelPlan.steps[0]?.parameters.appNameOrPath, 'https://x.com');
+
+    const xPlan = await planner.plan('open x');
+    assert.strictEqual(xPlan.steps[0]?.parameters.appNameOrPath, 'https://x.com');
+  });
+
+  test('should plan parallel multi-target launch for compound commands ("open notepad and chrome", "youtube aur github kholo")', async () => {
+    const compoundApps = await planner.plan('Trinex, open notepad and chrome');
+    assert.strictEqual(compoundApps.steps.length, 2);
+    assert.strictEqual(compoundApps.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(compoundApps.steps[0]?.parameters.appNameOrPath, 'Notepad');
+    assert.strictEqual(compoundApps.steps[1]?.toolId, 'windows.launch_app');
+    assert.strictEqual(compoundApps.steps[1]?.parameters.appNameOrPath, 'chrome');
+    assert.deepStrictEqual(compoundApps.steps[0]?.dependencies, []);
+    assert.deepStrictEqual(compoundApps.steps[1]?.dependencies, []);
+
+    const compoundSites = await planner.plan('Trinex, youtube aur github kholo');
+    assert.strictEqual(compoundSites.steps.length, 2);
+    assert.strictEqual(compoundSites.steps[0]?.parameters.appNameOrPath, 'https://www.youtube.com');
+    assert.strictEqual(compoundSites.steps[1]?.parameters.appNameOrPath, 'https://github.com');
+  });
+
+  test('should NOT attempt to launch bare action verb like "open" or "open karo"', async () => {
+    const barePlan = await planner.plan('open');
+    assert.notStrictEqual(barePlan.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(barePlan.steps[0]?.toolId, 'windows.discover_apps');
+
+    const bareHinglish = await planner.plan('open karo');
+    assert.ok(bareHinglish.steps.every((s) => s.toolId !== 'windows.launch_app'));
+  });
+
+  test('should open social sites, web apps in Chrome, and handle STT wake-word mishearings', async () => {
+    const insta = await planner.plan('Run Instagram');
+    assert.strictEqual(insta.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(insta.steps[0]?.parameters.appNameOrPath, 'https://www.instagram.com');
+
+    const fb = await planner.plan('run facebook');
+    assert.strictEqual(fb.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(fb.steps[0]?.parameters.appNameOrPath, 'https://www.facebook.com');
+
+    const instaChrome = await planner.plan('open instagram from chrome');
+    assert.strictEqual(instaChrome.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(instaChrome.steps[0]?.parameters.appNameOrPath, 'chrome');
+    assert.deepStrictEqual(instaChrome.steps[0]?.parameters.args, ['https://www.instagram.com']);
+
+    const sttDrift = await planner.plan('hair trimex open Instagram');
+    assert.strictEqual(sttDrift.steps[0]?.toolId, 'windows.launch_app');
+    assert.strictEqual(sttDrift.steps[0]?.parameters.appNameOrPath, 'https://www.instagram.com');
+
+    const customChromeSite = await planner.plan('open perplexity from chrome');
+    assert.strictEqual(customChromeSite.steps[0]?.parameters.appNameOrPath, 'chrome');
+    assert.deepStrictEqual(customChromeSite.steps[0]?.parameters.args, ['https://www.perplexity.ai']);
+
+    const amazonFlipkart = await planner.plan('Trinex open amazon and flipkart');
+    assert.strictEqual(amazonFlipkart.steps.length, 2);
+    assert.strictEqual(amazonFlipkart.steps[0]?.parameters.appNameOrPath, 'https://www.amazon.in');
+    assert.strictEqual(amazonFlipkart.steps[1]?.parameters.appNameOrPath, 'https://www.flipkart.com');
+  });
 });

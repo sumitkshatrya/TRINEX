@@ -1,6 +1,14 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { AppState } from '../state.js';
 import { MemoryEntry } from '@deskpilot/shared-types';
+import { validateBody } from '../middleware/validation.js';
+
+const CreateMemorySchema = z.object({
+  key: z.string().min(1, 'Key is required and cannot be empty'),
+  content: z.string().min(1, 'Content is required and cannot be empty'),
+  category: z.string().optional()
+});
 
 export function createMemoryRouter(state: AppState): Router {
   const router = Router();
@@ -11,11 +19,8 @@ export function createMemoryRouter(state: AppState): Router {
   });
 
   // Add memory entry (user-approved)
-  router.post('/memory', (req, res) => {
+  router.post('/memory', validateBody(CreateMemorySchema), (req, res) => {
     const { category, key, content } = req.body;
-    if (!key || !content) {
-      return res.status(400).json({ success: false, error: 'Key and content are required' });
-    }
 
     const entry: MemoryEntry = {
       id: `mem_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,

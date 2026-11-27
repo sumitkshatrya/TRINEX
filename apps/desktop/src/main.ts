@@ -30,24 +30,24 @@ function checkUrlLive(url: string, timeoutMs = 400): Promise<boolean> {
 async function ensureBackendRunning() {
   const isRunning = await checkUrlLive('http://localhost:4000/api/v1/health');
   if (isRunning) {
-    console.log('[DeskPilot Electron] Backend API server is already running on http://localhost:4000');
+    console.log('[TRINEX Electron] Backend API server is already running on http://localhost:4000');
     return;
   }
 
   const apiDistPath = path.resolve(__dirname, '../../api/dist/index.js');
   if (fs.existsSync(apiDistPath)) {
-    console.log('[DeskPilot Electron] Automatically starting DeskPilot API server at:', apiDistPath);
+    console.log('[TRINEX Electron] Automatically starting TRINEX API server at:', apiDistPath);
     apiProcess = spawn(process.execPath, [apiDistPath], {
       env: { ...process.env, PORT: '4000' },
       stdio: 'inherit'
     });
 
     apiProcess.on('error', (err) => {
-      console.warn('[DeskPilot Electron] Backend API server process notice:', err.message);
+      console.warn('[TRINEX Electron] Backend API server process notice:', err.message);
     });
 
     apiProcess.on('exit', (code) => {
-      console.log(`[DeskPilot Electron] Backend API server exited with code ${code}`);
+      console.log(`[TRINEX Electron] Backend API server exited with code ${code}`);
       apiProcess = null;
     });
 
@@ -55,12 +55,12 @@ async function ensureBackendRunning() {
     for (let i = 0; i < 15; i++) {
       await new Promise((r) => setTimeout(r, 200));
       if (await checkUrlLive('http://localhost:4000/api/v1/health')) {
-        console.log('[DeskPilot Electron] Backend API server is healthy and ready.');
+        console.log('[TRINEX Electron] Backend API server is healthy and ready.');
         break;
       }
     }
   } else {
-    console.warn('[DeskPilot Electron] Warning: api/dist/index.js not found. Please run npm run build first.');
+    console.warn('[TRINEX Electron] Warning: api/dist/index.js not found. Please run npm run build first.');
   }
 }
 
@@ -72,7 +72,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
-    title: 'DeskPilot AI',
+    title: 'TRINEX AI',
     frame: true,
     backgroundColor: '#0d0f14',
     webPreferences: {
@@ -88,15 +88,15 @@ async function createWindow() {
   const isDevViteUp = await checkUrlLive(devUrl, 400);
 
   if (isDevViteUp) {
-    console.log('[DeskPilot Electron] Connecting to live Vite dev server at:', devUrl);
+    console.log('[TRINEX Electron] Connecting to live Vite dev server at:', devUrl);
     mainWindow.loadURL(devUrl);
   } else {
     const prodPath = path.resolve(__dirname, '../../web/dist/index.html');
     if (fs.existsSync(prodPath)) {
-      console.log('[DeskPilot Electron] Loading local production web distribution from:', prodPath);
+      console.log('[TRINEX Electron] Loading local production web distribution from:', prodPath);
       mainWindow.loadFile(prodPath);
     } else {
-      console.error('[DeskPilot Electron] Production build not found at:', prodPath);
+      console.error('[TRINEX Electron] Production build not found at:', prodPath);
     }
   }
 
@@ -125,12 +125,14 @@ ipcMain.on('native:close', () => {
 });
 
 ipcMain.on('native:open-external', (_, url: string) => {
-  shell.openExternal(url);
+  if (typeof url === 'string' && /^https?:\/\//i.test(url.trim())) {
+    shell.openExternal(url.trim());
+  }
 });
 
 function cleanUpBackend() {
   if (apiProcess && !apiProcess.killed) {
-    console.log('[DeskPilot Electron] Stopping backend API server...');
+    console.log('[TRINEX Electron] Stopping backend API server...');
     try {
       apiProcess.kill();
     } catch {}

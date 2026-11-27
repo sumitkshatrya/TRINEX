@@ -1,19 +1,62 @@
 import { Router } from 'express';
 import { AppState } from '../state.js';
 
+let isShuttingDown = false;
+
+export function setShuttingDown(val: boolean) {
+  isShuttingDown = val;
+}
+
 export function createHealthRouter(state: AppState): Router {
   const router = Router();
 
+  // Comprehensive System Diagnostics
   router.get('/health', (req, res) => {
+    const memUsage = process.memoryUsage();
+    const allMissions = state.missionEngine.listMissions();
+    const activeMissionsCount = allMissions.filter(
+      (m) =>
+        m.status === 'planning' ||
+        m.status === 'executing' ||
+        m.status === 'awaiting_approval' ||
+        m.status === 'verifying'
+    ).length;
+
     res.json({
       status: 'healthy',
-      brand: 'DeskPilot AI',
+      brand: 'TRINEX AI',
       version: '0.1.0',
-      uptime: process.uptime(),
+      nodeVersion: process.version,
+      platform: process.platform,
+      uptimeSeconds: Math.floor(process.uptime()),
       emergencyStop: state.permissionEngine.isEmergencyStopActive(),
-      registeredTools: state.toolRegistry.list().length,
+      registeredToolsCount: state.toolRegistry.list().length,
+      activeMissionsCount,
+      totalMissionsCount: allMissions.length,
+      memory: {
+        heapUsedMb: Math.round(memUsage.heapUsed / (1024 * 1024) * 100) / 100,
+        heapTotalMb: Math.round(memUsage.heapTotal / (1024 * 1024) * 100) / 100,
+        rssMb: Math.round(memUsage.rss / (1024 * 1024) * 100) / 100
+      },
       timestamp: new Date().toISOString()
     });
+  });
+
+  // Kubernetes / Cloud Liveness Probe
+  router.get('/health/liveness', (req, res) => {
+    res.json({ status: 'alive', timestamp: new Date().toISOString() });
+  });
+
+  // Kubernetes / Cloud Readiness Probe
+  router.get('/health/readiness', (req, res) => {
+    if (isShuttingDown) {
+      return res.status(503).json({ status: 'terminating', message: 'Server is gracefully shutting down' });
+    }
+    const isStoreAccessible = Boolean(state.persistence.getData());
+    if (!isStoreAccessible) {
+      return res.status(503).json({ status: 'not_ready', error: 'Persistence storage not accessible' });
+    }
+    res.json({ status: 'ready', timestamp: new Date().toISOString() });
   });
 
   return router;

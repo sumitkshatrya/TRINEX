@@ -103,8 +103,8 @@ export class JobApplicator {
     candidate: CandidateProfile = {}
   ): Promise<WebActionResult> {
     const defaultProfile: CandidateProfile = {
-      fullName: candidate.fullName || 'DeskPilot Candidate',
-      email: candidate.email || 'candidate@deskpilot.ai',
+      fullName: candidate.fullName || 'TRINEX Candidate',
+      email: candidate.email || 'candidate@trinex.ai',
       phone: candidate.phone || '+91 9876543210',
       experienceYears: candidate.experienceYears || '3',
       currentRole: candidate.currentRole || 'Software Engineer',

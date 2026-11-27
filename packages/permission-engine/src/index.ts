@@ -192,4 +192,21 @@ export class PermissionEngine {
     this.approvalHistory.push(request);
     return request;
   }
+
+  public clearApprovalsForMission(missionId: string): number {
+    let cleared = 0;
+    for (const [id, req] of this.pendingApprovals.entries()) {
+      if (req.missionId === missionId) {
+        this.pendingApprovals.delete(id);
+        cleared++;
+      }
+    }
+    return cleared;
+  }
+
+  public clearAllPendingApprovals(): number {
+    const count = this.pendingApprovals.size;
+    this.pendingApprovals.clear();
+    return count;
+  }
 }

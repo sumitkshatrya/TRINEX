@@ -29,7 +29,9 @@ export const WsEventNames = {
   AGENT_STATUS: 'agent.status_changed',
   ORB_STATE: 'orb.state_changed',
   DEVICE_CONNECTED: 'device.connected',
-  AUDIT_EMITTED: 'audit.emitted'
+  AUDIT_EMITTED: 'audit.emitted',
+  VOICE_CONFIG_UPDATED: 'voice.config_updated',
+  VOICE_PLAYBACK_STOPPED: 'voice.playback_stopped'
 } as const;
 
 export const WsMessageSchema = z.object({

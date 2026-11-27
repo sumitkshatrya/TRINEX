@@ -1,5 +1,12 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { AppState } from '../state.js';
+import { validateBody } from '../middleware/validation.js';
+
+const LaunchAppSchema = z.object({
+  appNameOrPath: z.string().min(1, 'appNameOrPath must be a non-empty string'),
+  args: z.array(z.string()).optional()
+});
 
 export function createAppsRouter(state: AppState): Router {
   const router = Router();
@@ -37,14 +44,18 @@ export function createAppsRouter(state: AppState): Router {
 
   // Search apps
   router.get('/apps/search', async (req, res) => {
-    const q = String(req.query.q || '').toLowerCase().trim();
-    const apps = await state.appScanner.scan(false);
-    const matches = apps.filter(
-      (a) =>
-        a.name.toLowerCase().includes(q) ||
-        a.aliases.some((alias) => alias.toLowerCase().includes(q))
-    );
-    res.json({ success: true, count: matches.length, matches });
+    try {
+      const q = String(req.query.q || '').slice(0, 120).toLowerCase().trim();
+      const apps = await state.appScanner.scan(false);
+      const matches = apps.filter(
+        (a) =>
+          a.name.toLowerCase().includes(q) ||
+          a.aliases.some((alias) => alias.toLowerCase().includes(q))
+      );
+      res.json({ success: true, count: matches.length, matches });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
   });
 
   // List running processes
@@ -58,23 +69,11 @@ export function createAppsRouter(state: AppState): Router {
   });
 
   // Directly launch an app through local agent and verify
-  router.post('/apps/launch', async (req, res) => {
-    if (!req.body || typeof req.body !== 'object') {
-      return res.status(400).json({ success: false, error: 'Request body must be a valid JSON object' });
-    }
-
+  router.post('/apps/launch', validateBody(LaunchAppSchema), async (req, res) => {
     const { appNameOrPath, args } = req.body;
-    if (!appNameOrPath || typeof appNameOrPath !== 'string' || appNameOrPath.trim() === '') {
-      return res.status(400).json({ success: false, error: 'appNameOrPath must be a non-empty string' });
-    }
-
-    if (args !== undefined && !Array.isArray(args)) {
-      return res.status(400).json({ success: false, error: 'args must be an array of strings' });
-    }
-
     const trimmedApp = appNameOrPath.trim();
     const isUrl = /^https?:\/\//i.test(trimmedApp);
-    if (!isUrl && /[;&|><`$]/.test(trimmedApp)) {
+    if (/[\r\n\0\x00-\x1f]/.test(trimmedApp) || (!isUrl && /[;&|><`$]/.test(trimmedApp))) {
       return res.status(400).json({
         success: false,
         error: 'Security violation: appNameOrPath contains illegal shell characters'
@@ -100,7 +99,10 @@ export function createAppsRouter(state: AppState): Router {
       );
 
       if (!execResult.success) {
-        return res.status(422).json(execResult);
+        const isPermissionDenied =
+          state.permissionEngine.isEmergencyStopActive() ||
+          execResult.evidence?.requiresApproval !== undefined;
+        return res.status(isPermissionDenied ? 403 : 422).json(execResult);
       }
 
       res.json(execResult);

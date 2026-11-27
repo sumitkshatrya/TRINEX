@@ -30,6 +30,14 @@ export class ToolRegistry {
     this.tools.set(definition.id, { definition, handler });
   }
 
+  public registerOrUpdate(definition: ToolDefinition, handler: ToolHandler): void {
+    this.tools.set(definition.id, { definition, handler });
+  }
+
+  public unregister(id: string): boolean {
+    return this.tools.delete(id);
+  }
+
   public get(id: string): RegisteredTool | undefined {
     return this.tools.get(id);
   }
@@ -78,8 +86,8 @@ export class ToolRegistry {
       if (value !== undefined && value !== null) {
         if (propDef.type === 'string' && typeof value !== 'string') {
           errors.push(`Parameter '${key}' must be a string, got ${typeof value}`);
-        } else if (propDef.type === 'number' && typeof value !== 'number') {
-          errors.push(`Parameter '${key}' must be a number, got ${typeof value}`);
+        } else if (propDef.type === 'number' && (typeof value !== 'number' || !Number.isFinite(value))) {
+          errors.push(`Parameter '${key}' must be a finite number, got ${typeof value === 'number' ? value : typeof value}`);
         } else if (propDef.type === 'boolean' && typeof value !== 'boolean') {
           errors.push(`Parameter '${key}' must be a boolean, got ${typeof value}`);
         } else if (propDef.type === 'array' && !Array.isArray(value)) {
@@ -150,14 +158,19 @@ export class ToolRegistry {
     }
 
     // 3. Timed Execution with Error Boundary
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
     try {
       const timeoutMs = registered.definition.timeoutMs || 30000;
       const timeoutPromise = new Promise<{ output: any; evidence?: any; verified?: boolean }>(
-        (_, reject) =>
-          setTimeout(
+        (_, reject) => {
+          timeoutHandle = setTimeout(
             () => reject(new Error(`Tool execution timed out after ${timeoutMs}ms`)),
             timeoutMs
-          )
+          );
+          if (typeof (timeoutHandle as any)?.unref === 'function') {
+            (timeoutHandle as any).unref();
+          }
+        }
       );
 
       const executionPromise = registered.handler(parameters, context);
@@ -179,6 +192,11 @@ export class ToolRegistry {
         executionTimeMs: Date.now() - startTime,
         verified: false
       };
+    } finally {
+      if (timeoutHandle) {
+        clearTimeout(timeoutHandle);
+        timeoutHandle = null;
+      }
     }
   }
 }

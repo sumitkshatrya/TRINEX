@@ -6,6 +6,7 @@ import { AppState } from './state.js';
 export class WebSocketManager {
   private wss: WebSocketServer | null = null;
   private clients: Set<WebSocket> = new Set();
+  private pingInterval: NodeJS.Timeout | null = null;
 
   constructor(private state: AppState) {
     // Listen to mission engine events and broadcast
@@ -14,7 +15,7 @@ export class WebSocketManager {
 
       // Update Orb state based on mission status
       let orbState = 'idle';
-      switch (mission.status) {
+      switch (mission?.status) {
         case 'planning':
           orbState = 'planning';
           break;
@@ -39,13 +40,23 @@ export class WebSocketManager {
 
       this.broadcast(WsEventNames.ORB_STATE, { orbState });
     });
+
+    // Broadcast voice config & playback cancellation across tabs/clients
+    this.state.voiceSessionManager.onEvent((event, payload) => {
+      this.broadcast(event, payload);
+    });
   }
 
   public attach(server: Server): void {
-    this.wss = new WebSocketServer({ server, path: '/ws' });
+    this.wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
 
-    this.wss.on('connection', (ws: WebSocket) => {
+    this.wss.on('connection', (ws: WebSocket & { isAlive?: boolean }) => {
+      ws.isAlive = true;
       this.clients.add(ws);
+
+      ws.on('pong', () => {
+        ws.isAlive = true;
+      });
 
       // Send initial welcome & status
       this.send(ws, WsEventNames.AGENT_STATUS, {
@@ -59,9 +70,30 @@ export class WebSocketManager {
       });
 
       ws.on('error', (err) => {
-        console.error('WebSocket error:', err);
+        console.error('WebSocket client error:', err.message);
         this.clients.delete(ws);
       });
+    });
+
+    // 30s Heartbeat KeepAlive Ping-Pong (prevents silent TCP proxy drops)
+    this.pingInterval = setInterval(() => {
+      for (const client of this.clients) {
+        const socket = client as WebSocket & { isAlive?: boolean };
+        if (socket.isAlive === false) {
+          this.clients.delete(socket);
+          socket.terminate();
+          continue;
+        }
+        socket.isAlive = false;
+        socket.ping();
+      }
+    }, 30000);
+
+    this.wss.on('close', () => {
+      if (this.pingInterval) {
+        clearInterval(this.pingInterval);
+        this.pingInterval = null;
+      }
     });
   }
 
@@ -92,6 +124,25 @@ export class WebSocketManager {
         payload
       };
       ws.send(JSON.stringify(msg));
+    }
+  }
+
+  public close(): void {
+    if (this.pingInterval) {
+      clearInterval(this.pingInterval);
+      this.pingInterval = null;
+    }
+    for (const client of this.clients) {
+      try {
+        client.terminate();
+      } catch {}
+    }
+    this.clients.clear();
+    if (this.wss) {
+      try {
+        this.wss.close();
+      } catch {}
+      this.wss = null;
     }
   }
 }

@@ -8,7 +8,7 @@ const ALLOWED_CHANNELS = [
   'native:open-external'
 ];
 
-contextBridge.exposeInMainWorld('deskPilotNative', {
+const nativeBridge = {
   platform: process.platform,
   isElectron: true,
   getVersion: () => ipcRenderer.invoke('native:get-version'),
@@ -20,7 +20,11 @@ contextBridge.exposeInMainWorld('deskPilotNative', {
       ipcRenderer.send('native:open-external', url);
     }
   }
-});
+};
+
+contextBridge.exposeInMainWorld('trinexNative', nativeBridge);
+// Preserve legacy bridge name for backward compatibility
+contextBridge.exposeInMainWorld('deskPilotNative', nativeBridge);
 
 contextBridge.exposeInMainWorld('electron', {
   isDesktop: true,

@@ -1,6 +1,22 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { AppState } from '../state.js';
 import { MissionPlanner } from '../planner.js';
+import { validateBody } from '../middleware/validation.js';
+
+const CreateMissionSchema = z.object({
+  prompt: z.string().min(1, 'Prompt cannot be empty').max(3000, 'Prompt exceeds maximum length of 3000 characters'),
+  autoStart: z.boolean().optional()
+});
+
+const StepActionSchema = z.object({
+  stepId: z.string().min(1, 'stepId is required'),
+  reason: z.string().optional()
+});
+
+const CancelMissionSchema = z.object({
+  reason: z.string().optional()
+});
 
 export function createMissionsRouter(state: AppState): Router {
   const router = Router();
@@ -13,11 +29,8 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Create new mission from natural language prompt
-  router.post('/missions', async (req, res) => {
+  router.post('/missions', validateBody(CreateMissionSchema), async (req, res) => {
     const { prompt, autoStart } = req.body;
-    if (!prompt || typeof prompt !== 'string') {
-      return res.status(400).json({ success: false, error: 'Prompt is required' });
-    }
 
     try {
       const draft = await planner.plan(prompt);
@@ -49,7 +62,8 @@ export function createMissionsRouter(state: AppState): Router {
 
   // Get single mission
   router.get('/missions/:id', (req, res) => {
-    const mission = state.missionEngine.getMission(req.params.id);
+    const missionId = String(req.params.id);
+    const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
       return res.status(404).json({ success: false, error: 'Mission not found' });
     }
@@ -58,7 +72,7 @@ export function createMissionsRouter(state: AppState): Router {
 
   // Run or resume mission
   router.post('/missions/:id/run', async (req, res) => {
-    const missionId = req.params.id;
+    const missionId = String(req.params.id);
     const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
       return res.status(404).json({ success: false, error: 'Mission not found' });
@@ -73,23 +87,27 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Cancel mission
-  router.post('/missions/:id/cancel', (req, res) => {
+  router.post('/missions/:id/cancel', validateBody(CancelMissionSchema), (req, res) => {
     const { reason } = req.body;
-    const cancelled = state.missionEngine.cancelMission(req.params.id, reason || 'Cancelled via API');
+    const missionId = String(req.params.id);
+    const cancelled = state.missionEngine.cancelMission(missionId, reason || 'Cancelled via API');
     if (!cancelled) {
       return res.status(404).json({ success: false, error: 'Mission not found' });
     }
-    state.logAudit('user', 'mission:cancel', req.params.id, 'LOW', 'CANCELLED', { reason });
+    state.logAudit('user', 'mission:cancel', missionId, 'LOW', 'CANCELLED', { reason });
     res.json({ success: true, mission: cancelled });
   });
 
   // Approve pending step
-  router.post('/missions/:id/approve', async (req, res) => {
+  router.post('/missions/:id/approve', validateBody(StepActionSchema), async (req, res) => {
     const { stepId } = req.body;
-    const missionId = req.params.id;
-
-    if (!stepId) {
-      return res.status(400).json({ success: false, error: 'stepId is required' });
+    const missionId = String(req.params.id);
+    const mission = state.missionEngine.getMission(missionId);
+    if (!mission) {
+      return res.status(404).json({ success: false, error: 'Mission not found' });
+    }
+    if (!mission.steps.some((s) => s.id === stepId)) {
+      return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
     }
 
     try {
@@ -102,12 +120,15 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Reject pending step
-  router.post('/missions/:id/reject', (req, res) => {
+  router.post('/missions/:id/reject', validateBody(StepActionSchema), (req, res) => {
     const { stepId, reason } = req.body;
-    const missionId = req.params.id;
-
-    if (!stepId) {
-      return res.status(400).json({ success: false, error: 'stepId is required' });
+    const missionId = String(req.params.id);
+    const mission = state.missionEngine.getMission(missionId);
+    if (!mission) {
+      return res.status(404).json({ success: false, error: 'Mission not found' });
+    }
+    if (!mission.steps.some((s) => s.id === stepId)) {
+      return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
     }
 
     try {
@@ -121,7 +142,8 @@ export function createMissionsRouter(state: AppState): Router {
 
   // Get mission evidence (Proof of Work)
   router.get('/missions/:id/evidence', (req, res) => {
-    const mission = state.missionEngine.getMission(req.params.id);
+    const missionId = String(req.params.id);
+    const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
       return res.status(404).json({ success: false, error: 'Mission not found' });
     }
@@ -143,7 +165,7 @@ export function createMissionsRouter(state: AppState): Router {
 
   // Delete single mission
   router.delete('/missions/:id', (req, res) => {
-    const { id } = req.params;
+    const id = String(req.params.id);
     const deleted = state.missionEngine.deleteMission(id);
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Mission not found' });

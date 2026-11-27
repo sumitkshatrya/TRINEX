@@ -15,6 +15,7 @@ export type MissionEventCallback = (event: string, mission: Mission, step?: Miss
 export class MissionEngine {
   private missions: Map<string, Mission> = new Map();
   private listeners: MissionEventCallback[] = [];
+  private runningMissions: Set<string> = new Set();
 
   constructor(
     private toolRegistry: ToolRegistry,
@@ -103,15 +104,19 @@ export class MissionEngine {
   public deleteMission(id: string): boolean {
     const mission = this.missions.get(id);
     if (!mission) return false;
+    this.runningMissions.delete(id);
     this.missions.delete(id);
+    this.permissionEngine.clearApprovalsForMission(id);
     this.emit('mission.deleted', mission);
     return true;
   }
 
   public clearAllMissions(): number {
     const count = this.missions.size;
+    this.runningMissions.clear();
     this.missions.clear();
-    this.emit('mission.cleared', {} as any);
+    this.permissionEngine.clearAllPendingApprovals();
+    this.emit('mission.cleared', { status: 'idle' } as any);
     return count;
   }
 
@@ -153,6 +158,12 @@ export class MissionEngine {
       }
     }
 
+    if (mission.activeApprovalRequestId) {
+      this.permissionEngine.resolveApproval(mission.activeApprovalRequestId, false, 'cancelled');
+      mission.activeApprovalRequestId = undefined;
+    }
+    this.permissionEngine.clearApprovalsForMission(id);
+
     this.emit('mission.cancelled', mission);
     return mission;
   }
@@ -165,101 +176,169 @@ export class MissionEngine {
       return mission;
     }
 
-    mission.status = 'executing';
-    mission.updatedAt = new Date().toISOString();
-    this.emit('mission.updated', mission);
+    if (this.runningMissions.has(missionId)) {
+      return mission;
+    }
 
-    for (let i = 0; i < mission.steps.length; i++) {
-      mission.currentStepIndex = i;
-      const step = mission.steps[i]!;
+    this.runningMissions.add(missionId);
+    try {
+      mission.status = 'executing';
+      mission.updatedAt = new Date().toISOString();
+      this.emit('mission.updated', mission);
 
-      // Skip if already done
-      if (step.status === 'completed' || step.status === 'skipped') {
-        continue;
-      }
+      while (true) {
+        if ((mission.status as MissionStatus) === 'cancelled') {
+          return mission;
+        }
 
-      // Check dependencies
-      if (step.dependencies.length > 0) {
-        const depsMet = step.dependencies.every((depId: string) => {
-          const depStep = mission.steps.find((s: MissionStep) => s.id === depId);
-          return depStep && depStep.status === 'completed';
-        });
+        const pendingSteps = mission.steps.filter(
+          (s) => s.status !== 'completed' && s.status !== 'skipped'
+        );
+        if (pendingSteps.length === 0) {
+          break;
+        }
 
-        if (!depsMet) {
+        const readySteps = pendingSteps.filter((step) =>
+          step.dependencies.every((depId: string) => {
+            const depStep = mission.steps.find((s: MissionStep) => s.id === depId);
+            return depStep && depStep.status === 'completed';
+          })
+        );
+
+        if (readySteps.length === 0) {
+          const blockedStep = pendingSteps[0]!;
+          blockedStep.status = 'failed';
+          blockedStep.error = `Unsatisfied dependencies: ${blockedStep.dependencies.join(', ')}`;
+          mission.status = 'failed';
+          this.emit('mission.failed', mission, blockedStep);
+          return mission;
+        }
+
+        // Fast parallel execution when multiple independent steps are all registered & pre-authorized
+        if (readySteps.length > 1) {
+          const batchChecks = readySteps.map((step) => {
+            const tool = this.toolRegistry.get(step.toolId);
+            if (!tool) return { step, canRunNow: false };
+            const ctx: ToolExecutionContext = {
+              missionId: mission.id,
+              stepId: step.id,
+              caller,
+              confirmedByHuman: false
+            };
+            const permEval = this.permissionEngine.evaluate(tool.definition, ctx);
+            return { step, canRunNow: permEval.granted, ctx };
+          });
+
+          if (batchChecks.every((c) => c.canRunNow)) {
+            const results = await Promise.all(
+              batchChecks.map(({ step, ctx }) => this.executeStep(mission, step, ctx!))
+            );
+            if ((mission.status as MissionStatus) === 'cancelled') {
+              return mission;
+            }
+            const failedIdx = results.findIndex((r) => !r.success);
+            if (failedIdx >= 0) {
+              mission.status = 'failed';
+              mission.updatedAt = new Date().toISOString();
+              this.emit('mission.failed', mission, batchChecks[failedIdx]!.step);
+              return mission;
+            }
+            if (!this.missions.has(missionId)) {
+              mission.status = 'completed';
+              mission.completedAt = new Date().toISOString();
+              mission.updatedAt = mission.completedAt;
+              return mission;
+            }
+            continue;
+          }
+        }
+
+        const step = readySteps[0]!;
+        mission.currentStepIndex = mission.steps.indexOf(step);
+
+        // Check tool definition
+        const tool = this.toolRegistry.get(step.toolId);
+        if (!tool) {
           step.status = 'failed';
-          step.error = `Unsatisfied dependencies: ${step.dependencies.join(', ')}`;
+          step.error = `Tool '${step.toolId}' is not registered`;
           mission.status = 'failed';
           this.emit('mission.failed', mission, step);
           return mission;
         }
-      }
 
-      // Check tool definition
-      const tool = this.toolRegistry.get(step.toolId);
-      if (!tool) {
-        step.status = 'failed';
-        step.error = `Tool '${step.toolId}' is not registered`;
-        mission.status = 'failed';
-        this.emit('mission.failed', mission, step);
-        return mission;
-      }
+        // Permission check
+        const context: ToolExecutionContext = {
+          missionId: mission.id,
+          stepId: step.id,
+          caller,
+          confirmedByHuman: false
+        };
 
-      // Permission check
-      const context: ToolExecutionContext = {
-        missionId: mission.id,
-        stepId: step.id,
-        caller,
-        confirmedByHuman: false
-      };
+        const permEval = this.permissionEngine.evaluate(tool.definition, context);
 
-      const permEval = this.permissionEngine.evaluate(tool.definition, context);
+        if (!permEval.granted) {
+          if (permEval.requiresApproval) {
+            step.status = 'awaiting_approval';
+            mission.status = 'awaiting_approval';
 
-      if (!permEval.granted) {
-        if (permEval.requiresApproval) {
-          step.status = 'awaiting_approval';
-          mission.status = 'awaiting_approval';
+            const approvalReq = this.permissionEngine.createApprovalRequest(
+              mission.id,
+              step.id,
+              tool.definition,
+              step.parameters,
+              `Execute ${step.title}: ${step.description}`
+            );
 
-          const approvalReq = this.permissionEngine.createApprovalRequest(
-            mission.id,
-            step.id,
-            tool.definition,
-            step.parameters,
-            `Execute ${step.title}: ${step.description}`
-          );
+            mission.activeApprovalRequestId = approvalReq.id;
+            mission.updatedAt = new Date().toISOString();
+            this.emit('mission.approval_required', mission, step);
+            return mission; // Pauses until user approves via approveStepAndResume
+          } else {
+            // Blocked outright (e.g. Emergency stop)
+            step.status = 'failed';
+            step.error = permEval.reason;
+            mission.status = 'failed';
+            this.emit('mission.failed', mission, step);
+            return mission;
+          }
+        }
 
-          mission.activeApprovalRequestId = approvalReq.id;
+        // Execute Step
+        const execResult = await this.executeStep(mission, step, context);
+        if ((mission.status as MissionStatus) === 'cancelled') {
+          return mission;
+        }
+        if (!execResult.success) {
+          mission.status = 'failed';
           mission.updatedAt = new Date().toISOString();
-          this.emit('mission.approval_required', mission, step);
-          return mission; // Pauses until user approves via approveStepAndResume
-        } else {
-          // Blocked outright (e.g. Emergency stop)
-          step.status = 'failed';
-          step.error = permEval.reason;
-          mission.status = 'failed';
           this.emit('mission.failed', mission, step);
+          return mission;
+        }
+        // If step deleted this mission itself (e.g. missions.clear_all), exit cleanly
+        if (!this.missions.has(missionId)) {
+          mission.status = 'completed';
+          mission.completedAt = new Date().toISOString();
+          mission.updatedAt = mission.completedAt;
           return mission;
         }
       }
 
-      // Execute Step
-      const execResult = await this.executeStep(mission, step, context);
-      if (!execResult.success) {
-        mission.status = 'failed';
-        mission.updatedAt = new Date().toISOString();
-        this.emit('mission.failed', mission, step);
+      if ((mission.status as MissionStatus) === 'cancelled') {
         return mission;
       }
-    }
 
-    // All steps completed!
-    mission.status = 'completed';
-    mission.completedAt = new Date().toISOString();
-    mission.updatedAt = new Date().toISOString();
-    if (mission.evidence) {
-      mission.evidence.actionLog.push('All steps executed and verified successfully.');
+      // All steps completed!
+      mission.status = 'completed';
+      mission.completedAt = new Date().toISOString();
+      mission.updatedAt = new Date().toISOString();
+      if (mission.evidence) {
+        mission.evidence.actionLog.push('All steps executed and verified successfully.');
+      }
+      this.emit('mission.completed', mission);
+      return mission;
+    } finally {
+      this.runningMissions.delete(missionId);
     }
-    this.emit('mission.completed', mission);
-    return mission;
   }
 
   public async approveStepAndResume(
@@ -273,28 +352,58 @@ export class MissionEngine {
     const step = mission.steps.find((s: MissionStep) => s.id === stepId);
     if (!step) throw new Error(`Step ${stepId} not found`);
 
-    if (mission.activeApprovalRequestId) {
-      this.permissionEngine.resolveApproval(mission.activeApprovalRequestId, true, user);
-      mission.activeApprovalRequestId = undefined;
+    if ((mission.status as MissionStatus) === 'cancelled') {
+      return mission;
     }
 
-    // Execute with confirmedByHuman: true
-    const context: ToolExecutionContext = {
-      missionId: mission.id,
-      stepId: step.id,
-      caller: user,
-      confirmedByHuman: true
-    };
+    // Prevent concurrent double-execution of the same approved step
+    if (this.runningMissions.has(missionId) || step.status !== 'awaiting_approval') {
+      return mission;
+    }
 
-    mission.status = 'executing';
-    mission.updatedAt = new Date().toISOString();
-    this.emit('mission.progress', mission, step);
+    this.runningMissions.add(missionId);
+    let approvedSucceeded = false;
+    try {
+      if (mission.activeApprovalRequestId) {
+        this.permissionEngine.resolveApproval(mission.activeApprovalRequestId, true, user);
+        mission.activeApprovalRequestId = undefined;
+      }
 
-    const execResult = await this.executeStep(mission, step, context);
-    if (!execResult.success) {
-      mission.status = 'failed';
+      // Execute with confirmedByHuman: true
+      const context: ToolExecutionContext = {
+        missionId: mission.id,
+        stepId: step.id,
+        caller: user,
+        confirmedByHuman: true
+      };
+
+      mission.status = 'executing';
       mission.updatedAt = new Date().toISOString();
-      this.emit('mission.failed', mission, step);
+      this.emit('mission.progress', mission, step);
+
+      const execResult = await this.executeStep(mission, step, context);
+      if ((mission.status as MissionStatus) === 'cancelled') {
+        return mission;
+      }
+      if (!execResult.success) {
+        mission.status = 'failed';
+        mission.updatedAt = new Date().toISOString();
+        this.emit('mission.failed', mission, step);
+        return mission;
+      }
+      // If approved step deleted this mission itself (e.g. missions.clear_all), complete cleanly without 500
+      if (!this.missions.has(missionId)) {
+        mission.status = 'completed';
+        mission.completedAt = new Date().toISOString();
+        mission.updatedAt = mission.completedAt;
+        return mission;
+      }
+      approvedSucceeded = true;
+    } finally {
+      this.runningMissions.delete(missionId);
+    }
+
+    if (!approvedSucceeded || (mission.status as MissionStatus) === 'cancelled' || !this.missions.has(missionId)) {
       return mission;
     }
 

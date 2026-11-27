@@ -12,7 +12,7 @@ export function createResourcesRouter(state: AppState): Router {
 
   // Search resources in Context Graph
   router.get('/resources/search', (req, res) => {
-    const q = String(req.query.q || '');
+    const q = String(req.query.q || '').slice(0, 200);
     const results = state.contextGraph.search(q);
     res.json({ success: true, count: results.length, results });
   });

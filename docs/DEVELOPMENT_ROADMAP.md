@@ -1,75 +1,56 @@
-# DeskPilot AI (TRINEX) — Continuous Development Roadmap
+# DeskPilot AI — Strategic Development Roadmap
 
-**Status:** Active Implementation  
-**Lead:** Autonomous Senior Software Architect  
-**Branded AI Agent:** **TRINEX**
-
----
-
-## Priority 0 (P0): Critical Core Infrastructure & Bug Fixes [COMPLETED]
-
-- [x] **Eliminate Electron Chromium Upload Error:**
-  - Resolved `[ERROR:chunked_data_pipe_upload_data_stream.cc(217)] OnSizeReceived failed with Error: -2`.
-  - Replaced browser `webkitSpeechRecognition` inside Electron with local `MediaRecorder` + backend OpenRouter audio transcription.
-- [x] **Voice Engine Natural Language Integration:**
-  - Integrated OpenRouter Gemini 2.5 Flash audio transcription (`google/gemini-2.5-flash`).
-  - Added real-time Voice Activity Detection (VAD) with silence detection (~1.8s) for hands-free speech input.
-  - Implemented automatic execution trigger upon speech completion.
-- [x] **Voice Agent Identity (TRINEX):**
-  - Standardized unique wake word & agent identity **TRINEX** across voice engine, intent normalizer, prompt planner, and UI badges.
-- [x] **Mission History Management:**
-  - Added `DELETE /api/v1/missions/:id` and `DELETE /api/v1/missions` API endpoints.
-  - Implemented `missions.delete_mission` and `missions.clear_all` tools in `ToolRegistry`.
-  - Added individual and bulk delete buttons in `MissionControl.tsx`, `MissionHistory.tsx`, and `CommandCenter.tsx`.
+**Target Standard:** Commercial Frontier Autonomous AI Operating System (2026)  
+**Priority Hierarchy:** P0 (Critical/Blocker) → P1 (Core Functionality) → P2 (Enhancements) → P3 (Future Frontier)
 
 ---
 
-## Priority 1 (P1): Skills Engine, Persistence & View Wiring [IN PROGRESS]
+## P0: Critical Infrastructure, Hands-Free Voice & System Navigation (Completed)
 
-- [x] **Audit & Documentation:**
-  - Create `docs/AUTONOMOUS_AUDIT.md`.
-  - Create `docs/DEVELOPMENT_ROADMAP.md`.
-  - Create `docs/IMPLEMENTATION_PROGRESS.md`.
-- [ ] **Backend Skills Orchestration API:**
-  - Create `apps/api/src/routes/skills.ts` with REST endpoints:
-    - `GET /api/v1/skills`: Enumerate active, system, and user-crafted composite skills.
-    - `POST /api/v1/skills`: Validate and save new skill definitions.
-    - `POST /api/v1/skills/:id/run`: Trigger execution of a composite skill via `MissionEngine`.
-    - `DELETE /api/v1/skills/:id`: Delete a user-crafted skill.
-  - Register composite skills dynamically into `ToolRegistry` as executable tools (`skill.<id>`).
-  - Enable TRINEX to execute custom skills via voice commands (e.g., *"Trinex, run bootstrap skill"*).
-- [ ] **SkillForge Frontend Evolution:**
-  - Connect `SkillForge.tsx` to the live backend API.
-  - Replace mock `setTimeout` skill generation with real backend generation & storage.
-  - Add "Run Skill" interactive button that triggers execution and displays mission execution status.
-  - Add "Delete Skill" capability.
-- [ ] **Persistent Storage Layer for Missions, Memories & Skills:**
-  - Implement file-backed JSON/SQLite database storage (`data/store.json` / `data/deskpilot.sqlite`).
-  - Automatically hydrate `MissionEngine`, `MemoryEntries`, and `Skills` upon API startup.
-  - Persist updates on mission creation, completion, deletion, and memory curation.
-- [ ] **Marketplace & Integrations Hub Wiring:**
-  - Connect `Marketplace.tsx` "Install Skill" button to save skills to backend library.
-  - Wire `IntegrationsHub.tsx` with live health-check probes for local Windows tools, VS Code, and Git.
-- [ ] **Windows 11 App Execution Alias Resiliency:**
-  - Update `WindowsLauncher` and `WindowsProcessManager` to handle packaged Windows Store apps (Notepad, Calculator, Windows Terminal) with process name aliases and decoupled window verification.
+- [x] **Continuous Hands-Free Voice Engine (TRINEX):**
+  - Implement resilient auto-reconnecting `SpeechRecognition` loop handling silence drops.
+  - Multi-gesture audio context unlock (`click`, `keydown`, `mousemove`, `touchstart`).
+  - Graceful audio slice transcription fallback preventing HTTP 400 exceptions.
+- [x] **Direct Windows Folder Explorer Launch:**
+  - Create dedicated `windows.open_folder` tool in `@deskpilot/windows-agent`.
+  - Natural language parsing for *"mera es project ka folder open karo"*, *"is project ka folder kholo"*, *"folder open karo"* (defaults to `D:\DESKPILOT AI` in Windows File Explorer).
+- [x] **Zero-Leakage Security Boundary:**
+  - Mask secrets in logs, terminal output, and audit trails.
+  - Reject shell injection meta-characters on all execution paths.
 
 ---
 
-## Priority 2 (P2): Advanced Automation & Context Intelligence
+## P1: Multi-Agent Swarm, Web Autofill & Market Intelligence (Completed)
 
-- [ ] **Context Graph Real-Time Expansion:**
-  - Dynamically attach open window handles, recent files, and git branch state to the context graph.
-  - Provide TRINEX with real-time awareness of active IDE files and error outputs.
-- [ ] **Multi-Agent Collaboration Protocols:**
-  - Allow `WindowsAgent` and `DeveloperAgent` to exchange diagnostic artifacts during automated debugging sessions.
-- [ ] **Voice Synthesis (TTS) Response Audio:**
-  - Return synthesized voice responses from TRINEX upon mission completion using ElevenLabs or OpenRouter TTS.
+- [x] **Specialist Agent Expansion:**
+  - `@deskpilot/browser-agent`: Native Chrome DevTools Protocol (CDP) WebSocket automation, job search on Wellfound, LinkedIn, Indeed, and universal web clicking/typing.
+  - `@deskpilot/architect-agent`: Full codebase inspection, 2026 market demand benchmarking, and autonomous code evolution.
+  - `@deskpilot/researcher-agent`: Market trend queries, competitor benchmarks, and tech intelligence.
+- [x] **Advisor & Market Demand API:**
+  - `GET /api/v1/advisor/analyze`: Real-time market benchmark and gap analysis against Devin, Claude Code, Cursor, Adept, and MultiOn.
+  - `POST /api/v1/advisor/evolve`: Autonomous implementation and registration of high-demand capabilities.
+  - Natural language planning for *"pura project read karo aur market demand batao"* and *"project me market demand features add karo"*.
+- [x] **Interactive Command Center Quick Chips:**
+  - Instant one-click triggers for Project Folder, Market Demand Analysis, Job Searching, and VS Code.
 
 ---
 
-## Priority 3 (P3): Enterprise Readiness & Distribution
+## P2: Local-First Privacy & Multi-Modal Screen Vision (In Progress)
 
-- [ ] **Production Electron Packaging:**
-  - Configure `electron-builder` with Windows code signing, auto-updates, and MSIX installer bundles.
-- [ ] **Role-Based Access Control (RBAC):**
-  - Implement enterprise admin profiles with immutable security policy locks.
+- [ ] **Native Local LLM Integration (Ollama / vLLM):**
+  - Add `http://localhost:11434` Ollama provider endpoint into `MissionPlanner` for complete zero-cost offline planning.
+- [ ] **On-Device Whisper STT (Sherpa-ONNX / Whisper.cpp):**
+  - Embed small quantized Whisper model locally in desktop runtime for zero-cloud latency speech recognition.
+- [ ] **Multimodal Visual Screen Grounder (OmniParser / Florence-2):**
+  - Screen coordinate detection allowing TRINEX to click and operate desktop software without accessibility APIs.
+
+---
+
+## P3: Autonomous Proactive Workflows & Background Daemon (Future)
+
+- [ ] **Background Scheduled Automation:**
+  - Recurring scheduled cron tasks (e.g. morning inbox/calendar summarization, nightly test runs).
+- [ ] **Distributed Agent Board (Swarm Pub/Sub):**
+  - Inter-agent real-time messaging bus with token budgeting and shared memory cache.
+- [ ] **Cross-Platform macOS & Linux Support:**
+  - Abstract Windows launcher into pluggable OS adapter for Linux (xdg-open, systemd) and macOS (open, AppleScript).

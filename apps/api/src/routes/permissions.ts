@@ -1,5 +1,21 @@
 import { Router } from 'express';
+import { z } from 'zod';
 import { AppState } from '../state.js';
+import { validateBody } from '../middleware/validation.js';
+
+const EmergencyStopSchema = z.object({
+  reason: z.string().optional()
+});
+
+const PreAuthorizeSchema = z.object({
+  scope: z
+    .string()
+    .trim()
+    .min(1, 'scope is required and cannot be empty')
+    .max(100, 'scope exceeds maximum length')
+    .regex(/^[a-zA-Z0-9:_-]+$/, 'scope contains invalid characters'),
+  enabled: z.boolean()
+});
 
 export function createPermissionsRouter(state: AppState): Router {
   const router = Router();
@@ -16,13 +32,17 @@ export function createPermissionsRouter(state: AppState): Router {
   });
 
   // Emergency STOP trigger
-  router.post('/permissions/emergency-stop', (req, res) => {
+  router.post('/permissions/emergency-stop', validateBody(EmergencyStopSchema), (req, res) => {
     const { reason } = req.body;
     state.permissionEngine.triggerEmergencyStop(reason || 'Emergency STOP triggered via Security Center');
 
-    // Cancel all running missions
+    // Cancel all running or awaiting-approval missions
     for (const mission of state.missionEngine.listMissions()) {
-      if (mission.status === 'executing' || mission.status === 'planning') {
+      if (
+        mission.status === 'executing' ||
+        mission.status === 'planning' ||
+        mission.status === 'awaiting_approval'
+      ) {
         state.missionEngine.cancelMission(mission.id, 'Aborted: Emergency STOP triggered');
       }
     }
@@ -50,11 +70,8 @@ export function createPermissionsRouter(state: AppState): Router {
   });
 
   // Pre-authorization toggle
-  router.post('/permissions/pre-authorize', (req, res) => {
+  router.post('/permissions/pre-authorize', validateBody(PreAuthorizeSchema), (req, res) => {
     const { scope, enabled } = req.body;
-    if (!scope) {
-      return res.status(400).json({ success: false, error: 'scope is required' });
-    }
 
     if (enabled) {
       state.permissionEngine.grantPreAuthorization(scope);

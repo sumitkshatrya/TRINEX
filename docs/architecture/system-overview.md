@@ -1,6 +1,6 @@
-# DeskPilot AI — System Architecture Overview
+# TRINEX AI — System Architecture Overview
 
-DeskPilot AI is built as a modular monorepo that separates UI, API orchestration, specialized agents, and domain engines.
+TRINEX (formerly DeskPilot AI) is built as a modular monorepo that separates UI, API orchestration, specialized agents, and domain engines.
 
 ## High-Level Component Topology
 
@@ -8,7 +8,7 @@ DeskPilot AI is built as a modular monorepo that separates UI, API orchestration
 graph TD
     User["User (Voice / Text)"] --> Web["Web Dashboard (React + Vite)"]
     User --> Electron["Desktop Shell (Electron)"]
-    Web & Electron --> API["DeskPilot API Server (Node.js + Express)"]
+    Web & Electron --> API["TRINEX API Server (Node.js + Express)"]
     API --> Intent["Intent Interpreter (Hinglish / English / Hindi)"]
     Intent --> Planner["Mission Planner"]
     Planner --> MissionEngine["Mission Engine"]

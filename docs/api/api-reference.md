@@ -1,4 +1,4 @@
-# DeskPilot AI — REST API Reference
+# TRINEX AI — REST API Reference
 
 Base URL: `http://localhost:4000/api/v1`
 

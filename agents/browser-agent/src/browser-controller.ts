@@ -63,7 +63,82 @@ export class BrowserController {
     });
   }
 
-  public async ensureBrowserOpen(targetUrl = 'https://www.google.com'): Promise<void> {
+  public resolveSafeWebUrl(query: string): string {
+    const trimmed = query.trim().replace(/^['"]|['"]$/g, '');
+    if (/^https?:\/\//i.test(trimmed)) {
+      return trimmed;
+    }
+
+    const clean = trimmed.toLowerCase();
+    const knownWebServices: Record<string, string> = {
+      'well found': 'https://wellfound.com',
+      'wellfound': 'https://wellfound.com',
+      'angellist': 'https://wellfound.com',
+      'angel list': 'https://wellfound.com',
+      'instagram': 'https://www.instagram.com',
+      'insta': 'https://www.instagram.com',
+      'facebook': 'https://www.facebook.com',
+      'fb': 'https://www.facebook.com',
+      'threads': 'https://www.threads.net',
+      'snapchat': 'https://web.snapchat.com',
+      'telegram': 'https://web.telegram.org',
+      'pinterest': 'https://www.pinterest.com',
+      'quora': 'https://www.quora.com',
+      'twitch': 'https://www.twitch.tv',
+      'tiktok': 'https://www.tiktok.com',
+      'medium': 'https://medium.com',
+      'linkedin': 'https://www.linkedin.com',
+      'github': 'https://github.com',
+      'google': 'https://www.google.com',
+      'youtube': 'https://www.youtube.com',
+      'twitter': 'https://x.com',
+      'x': 'https://x.com',
+      'chatgpt': 'https://chatgpt.com',
+      'chat gpt': 'https://chatgpt.com',
+      'claude': 'https://claude.ai',
+      'gemini': 'https://gemini.google.com',
+      'perplexity': 'https://www.perplexity.ai',
+      'grok': 'https://grok.com',
+      'deepseek': 'https://chat.deepseek.com',
+      'figma': 'https://www.figma.com',
+      'canva': 'https://www.canva.com',
+      'notion': 'https://www.notion.so',
+      'slack': 'https://app.slack.com',
+      'trello': 'https://trello.com',
+      'zoom': 'https://zoom.us',
+      'meet': 'https://meet.google.com',
+      'drive': 'https://drive.google.com',
+      'maps': 'https://maps.google.com',
+      'netflix': 'https://www.netflix.com',
+      'spotify': 'https://open.spotify.com',
+      'hotstar': 'https://www.hotstar.com',
+      'amazon': 'https://www.amazon.in',
+      'flipkart': 'https://www.flipkart.com',
+      'wikipedia': 'https://www.wikipedia.org',
+      'reddit': 'https://www.reddit.com',
+      'whatsapp': 'https://web.whatsapp.com',
+      'discord': 'https://discord.com',
+      'gmail': 'https://mail.google.com',
+      'stackoverflow': 'https://stackoverflow.com',
+      'leetcode': 'https://leetcode.com',
+      'vercel': 'https://vercel.com',
+      'indeed': 'https://www.indeed.com',
+      'internshala': 'https://internshala.com'
+    };
+
+    if (knownWebServices[clean]) {
+      return knownWebServices[clean];
+    }
+
+    if (/^(www\.)?[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)(\/[^\s]*)?$/i.test(trimmed)) {
+      return `https://${trimmed}`;
+    }
+
+    return `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
+  }
+
+  public async ensureBrowserOpen(targetUrl = 'https://www.google.com'): Promise<boolean> {
+    const safeUrl = this.resolveSafeWebUrl(targetUrl);
     const isLive = await this.isCdpAvailable();
     if (!isLive) {
       try {
@@ -77,7 +152,7 @@ export class BrowserController {
           `--user-data-dir=${userDataDir}`,
           '--no-first-run',
           '--no-default-browser-check',
-          targetUrl
+          safeUrl
         ];
 
         const child = spawn(this.chromePath, args, {
@@ -91,27 +166,41 @@ export class BrowserController {
           await new Promise((r) => setTimeout(r, 250));
           if (await this.isCdpAvailable()) break;
         }
+        return true;
       } catch (err) {
-        // Fallback to standard Windows launch
-        await execAsync(`powershell -NoProfile -Command "Start-Process '${targetUrl}' -ErrorAction SilentlyContinue"`);
+        // Fallback to standard Windows launch with escaped URL
+        const escaped = safeUrl.replace(/'/g, "''");
+        await execAsync(`powershell -NoProfile -Command "Start-Process '${escaped}' -ErrorAction SilentlyContinue"`);
+        return true;
       }
     }
+    return false;
   }
 
   public async navigate(url: string): Promise<WebActionResult> {
-    await this.ensureBrowserOpen(url);
+    const safeUrl = this.resolveSafeWebUrl(url);
+    const launchedFresh = await this.ensureBrowserOpen(safeUrl);
+    if (launchedFresh) {
+      return {
+        success: true,
+        action: 'navigate',
+        url: safeUrl,
+        data: { navigated: true, mode: (await this.isCdpAvailable()) ? 'cdp_session' : 'native_shell' },
+        timestamp: new Date().toISOString()
+      };
+    }
 
     const isLive = await this.isCdpAvailable();
     if (isLive) {
       try {
-        const res = await fetch(`http://127.0.0.1:${this.cdpPort}/json/new?${encodeURIComponent(url)}`, {
+        const res = await fetch(`http://127.0.0.1:${this.cdpPort}/json/new?${encodeURIComponent(safeUrl)}`, {
           method: 'PUT'
         });
         if (res.ok) {
           return {
             success: true,
             action: 'navigate',
-            url,
+            url: safeUrl,
             data: { navigated: true, mode: 'cdp_session' },
             timestamp: new Date().toISOString()
           };
@@ -121,13 +210,14 @@ export class BrowserController {
       }
     }
 
-    // Direct Windows launch fallback
+    // Direct Windows launch fallback with escaped safe URL
     try {
-      await execAsync(`powershell -NoProfile -Command "Start-Process '${url}' -ErrorAction SilentlyContinue"`);
+      const escaped = safeUrl.replace(/'/g, "''");
+      await execAsync(`powershell -NoProfile -Command "Start-Process '${escaped}' -ErrorAction SilentlyContinue"`);
       return {
         success: true,
         action: 'navigate',
-        url,
+        url: safeUrl,
         data: { navigated: true, mode: 'native_shell' },
         timestamp: new Date().toISOString()
       };
@@ -135,7 +225,7 @@ export class BrowserController {
       return {
         success: false,
         action: 'navigate',
-        url,
+        url: safeUrl,
         error: `Failed to navigate: ${err.message}`,
         timestamp: new Date().toISOString()
       };
@@ -157,7 +247,12 @@ export class BrowserController {
     }
 
     return new Promise((resolve, reject) => {
-      const ws = new (globalThis as any).WebSocket(targetPage.webSocketDebuggerUrl);
+      const WS = (globalThis as any).WebSocket;
+      if (!WS) {
+        reject(new Error('WebSocket client is not available in the current Node.js runtime for CDP evaluation'));
+        return;
+      }
+      const ws = new WS(targetPage.webSocketDebuggerUrl);
       const reqId = Date.now();
 
       const timeout = setTimeout(() => {
@@ -209,13 +304,21 @@ export class BrowserController {
 
   public async clickElement(selectorOrText: string): Promise<WebActionResult> {
     try {
-      const escaped = selectorOrText.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const targetLiteral = JSON.stringify(selectorOrText);
       const script = `
         (() => {
-          let el = document.querySelector('${escaped}');
+          const target = ${targetLiteral};
+          const lowerTarget = target.toLowerCase();
+          let el = null;
+          try {
+            el = document.querySelector(target);
+          } catch {}
           if (!el) {
-            const xpath = document.evaluate("//button[contains(., '${escaped}')] | //a[contains(., '${escaped}')] | //input[@type='submit'][contains(@value, '${escaped}')]", document, null, XPathResult.FIRST_ORDERED_NODE_TYPE, null);
-            el = xpath.singleNodeValue;
+            const candidates = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]'));
+            el = candidates.find((node) => {
+              const text = (node.innerText || node.textContent || node.value || '').trim().toLowerCase();
+              return text.includes(lowerTarget);
+            }) || null;
           }
           if (el) {
             el.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -245,21 +348,30 @@ export class BrowserController {
 
   public async fillInput(selector: string, value: string): Promise<WebActionResult> {
     try {
-      const escapedSel = selector.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
-      const escapedVal = value.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+      const selLiteral = JSON.stringify(selector);
+      const valLiteral = JSON.stringify(value);
       const script = `
         (() => {
-          let input = document.querySelector('${escapedSel}');
+          const sel = ${selLiteral};
+          const val = ${valLiteral};
+          const lowerSel = sel.toLowerCase();
+          let input = null;
+          try {
+            input = document.querySelector(sel);
+          } catch {}
           if (!input) {
             const inputs = Array.from(document.querySelectorAll('input, textarea'));
-            input = inputs.find(i => (i.placeholder && i.placeholder.toLowerCase().includes('${escapedSel.toLowerCase()}')) || (i.name && i.name.toLowerCase().includes('${escapedSel.toLowerCase()}')));
+            input = inputs.find((i) =>
+              (i.placeholder && i.placeholder.toLowerCase().includes(lowerSel)) ||
+              (i.name && i.name.toLowerCase().includes(lowerSel))
+            ) || null;
           }
           if (input) {
             input.focus();
-            input.value = '${escapedVal}';
+            input.value = val;
             input.dispatchEvent(new Event('input', { bubbles: true }));
             input.dispatchEvent(new Event('change', { bubbles: true }));
-            return { filled: true, selector: '${escapedSel}', value: '${escapedVal}' };
+            return { filled: true, selector: sel, value: val };
           }
           return { filled: false, error: 'Input field not found' };
         })()

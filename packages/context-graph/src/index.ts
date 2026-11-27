@@ -11,8 +11,13 @@ export class DigitalContextGraph {
   private edges: Map<string, ContextEdge> = new Map();
 
   public addNode(
-    data: Omit<ContextNode, 'discoveredAt' | 'updatedAt' | 'isStale'> & {
+    data: Omit<
+      ContextNode,
+      'discoveredAt' | 'updatedAt' | 'isStale' | 'isAuthorized' | 'metadata' | 'source'
+    > & {
       isAuthorized?: boolean;
+      metadata?: Record<string, any>;
+      source?: string;
     }
   ): ContextNode {
     const now = new Date().toISOString();
@@ -20,6 +25,8 @@ export class DigitalContextGraph {
 
     const node: ContextNode = {
       ...data,
+      source: data.source ?? 'local',
+      metadata: data.metadata ?? {},
       isAuthorized: data.isAuthorized ?? true,
       isStale: false,
       discoveredAt: existing ? existing.discoveredAt : now,

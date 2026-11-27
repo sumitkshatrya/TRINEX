@@ -165,7 +165,7 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
           coreHaze: 'rgba(217, 70, 239, 0.35)',
           pulseRate: 0.025,
           spinSpeed: 0.015,
-          label: 'DeskPilot AI — Online & Ready',
+          label: 'TRINEX AI — Online & Ready',
           badgeBg: 'bg-violet-950/80 text-violet-300 border-violet-500/40'
         };
     }
@@ -173,8 +173,9 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
 
   const theme = getStateColors(state);
 
-  // Initialize and animate canvas
+  // Initialize and animate canvas (only re-initialize when state or size changes, never on parent audioLevel ticks)
   useEffect(() => {
+    const activeTheme = getStateColors(state);
     const canvas = canvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
@@ -185,7 +186,7 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
     const dpr = window.devicePixelRatio || 1;
     canvas.width = width * dpr;
     canvas.height = height * dpr;
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
     const centerX = width / 2;
     const centerY = height / 2;
@@ -220,9 +221,9 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
     const render = () => {
       ctx.clearRect(0, 0, width, height);
 
-      pulseTime += theme.pulseRate;
-      anglePrimary += theme.spinSpeed;
-      angleSecondary += theme.spinSpeed * 0.85;
+      pulseTime += activeTheme.pulseRate;
+      anglePrimary += activeTheme.spinSpeed;
+      angleSecondary += activeTheme.spinSpeed * 0.85;
 
       const breathingScale = 1.0 + Math.sin(pulseTime) * 0.02;
       const effectiveRadius = radius * breathingScale;
@@ -244,7 +245,7 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
 
       // 2. Central Magenta / Violet Core Energy Nebula Glow
       const nebulaGrad = ctx.createRadialGradient(centerX, centerY, 0, centerX, centerY, effectiveRadius * 0.55);
-      nebulaGrad.addColorStop(0, theme.coreHaze);
+      nebulaGrad.addColorStop(0, activeTheme.coreHaze);
       nebulaGrad.addColorStop(0.4, 'rgba(147, 51, 234, 0.18)');
       nebulaGrad.addColorStop(1, 'transparent');
       ctx.fillStyle = nebulaGrad;
@@ -362,7 +363,7 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
       ctx.beginPath();
       ctx.arc(centerX, centerY, effectiveRadius, 0, Math.PI * 2);
       ctx.lineWidth = width * 0.016;
-      ctx.strokeStyle = theme.rimBorder;
+      ctx.strokeStyle = activeTheme.rimBorder;
       ctx.shadowColor = '#00f5d4';
       ctx.shadowBlur = width * 0.07;
       ctx.stroke();
@@ -383,16 +384,16 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
         cancelAnimationFrame(animFrameRef.current);
       }
     };
-  }, [state, dimensions.px, theme]);
+  }, [state, dimensions.px]);
 
   return (
     <div
-      className="flex flex-col items-center justify-center cursor-pointer select-none group"
+      className="flex flex-col items-center justify-center cursor-pointer select-none group max-w-full"
       onClick={onClick}
     >
       <div
-        className="relative flex items-center justify-center"
-        style={{ width: dimensions.px, height: dimensions.px }}
+        className="relative flex items-center justify-center max-w-full"
+        style={{ width: dimensions.px, maxWidth: '100%', aspectRatio: '1 / 1' }}
       >
         {/* Soft Outer Neon Atmospheric Glow Halo */}
         <div
@@ -408,10 +409,11 @@ export const AiOrb: React.FC<AiOrbProps> = ({ state, size = 'lg', onClick }) => 
           ref={canvasRef}
           style={{
             width: dimensions.px,
-            height: dimensions.px,
+            maxWidth: '100%',
+            height: 'auto',
             filter: 'drop-shadow(0 0 20px rgba(0, 245, 212, 0.4))'
           }}
-          className="relative z-10 transition-transform duration-500 group-hover:scale-105"
+          className="relative z-10 transition-transform duration-500 group-hover:scale-105 aspect-square"
         />
       </div>
 

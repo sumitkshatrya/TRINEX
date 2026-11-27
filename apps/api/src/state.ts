@@ -11,11 +11,15 @@ import {
 } from '@deskpilot/windows-agent';
 import { registerDeveloperAgentTools } from '@deskpilot/developer-agent';
 import { registerBrowserAgentTools } from '@deskpilot/browser-agent';
+import { registerArchitectAgentTools } from '@deskpilot/architect-agent';
+import { registerResearcherAgentTools } from '@deskpilot/researcher-agent';
 import { AuditLogEntry, MemoryEntry, SkillDefinition } from '@deskpilot/shared-types';
 import { PersistenceManager } from './persistence.js';
+import { BackendVoiceSessionManager } from './services/voice-session-manager.js';
 
 export class AppState {
   public persistence: PersistenceManager;
+  public voiceSessionManager: BackendVoiceSessionManager;
   public toolRegistry: ToolRegistry;
   public permissionEngine: PermissionEngine;
   public missionEngine: MissionEngine;
@@ -31,6 +35,7 @@ export class AppState {
 
   constructor() {
     this.persistence = new PersistenceManager();
+    this.voiceSessionManager = new BackendVoiceSessionManager(this.persistence);
     const stored = this.persistence.getData();
 
     this.toolRegistry = new ToolRegistry();
@@ -73,6 +78,12 @@ export class AppState {
     // Register Tools from Browser Agent (Web Automation, Job Search & Auto-Apply)
     registerBrowserAgentTools(this.toolRegistry);
 
+    // Register Tools from Architect Agent (Market Analysis, Code Evolution)
+    registerArchitectAgentTools(this.toolRegistry);
+
+    // Register Tools from Researcher Agent (Market Intelligence, Competitor Analysis)
+    registerResearcherAgentTools(this.toolRegistry);
+
     // Register Mission Management Tools
     this.toolRegistry.register(
       {
@@ -90,7 +101,7 @@ export class AppState {
         isIdempotent: true,
         requiresVerification: false
       },
-      async (params: any) => {
+      async (params: any, context) => {
         const id = params?.missionId;
         if (id && id !== 'recent') {
           const ok = this.missionEngine.deleteMission(id);
@@ -99,9 +110,12 @@ export class AppState {
             verified: ok
           };
         } else {
-          const list = this.missionEngine.listMissions();
-          if (list.length > 0) {
-            const targetId = list[0]!.id;
+          // Exclude the currently executing delete mission itself when deleting 'recent'
+          const candidates = this.missionEngine
+            .listMissions()
+            .filter((m) => m.id !== context?.missionId);
+          if (candidates.length > 0) {
+            const targetId = candidates[0]!.id;
             const ok = this.missionEngine.deleteMission(targetId);
             return {
               output: { success: ok, message: `Recent mission ${targetId} deleted` },
@@ -109,7 +123,7 @@ export class AppState {
             };
           }
           return {
-            output: { success: false, message: 'No missions to delete' },
+            output: { success: false, message: 'No other missions to delete' },
             verified: false
           };
         }
@@ -148,11 +162,20 @@ export class AppState {
     this.missionEngine.onEvent(() => {
       this.persistence.saveMissions(this.missionEngine.listMissions());
     });
+
+    // Warm up app discovery cache in background so first voice command executes instantaneously
+    const isTestEnv =
+      process.env.NODE_ENV === 'test' ||
+      Boolean(process.env.NODE_TEST_CONTEXT) ||
+      Boolean(process.env.npm_lifecycle_event?.includes('test'));
+    if (!isTestEnv) {
+      void this.appScanner.scan(false).catch(() => {});
+    }
   }
 
   public registerSkillAsTool(skill: SkillDefinition): void {
     const toolId = `skill.${skill.id}`;
-    this.toolRegistry.register(
+    this.toolRegistry.registerOrUpdate(
       {
         id: toolId,
         name: skill.name,
@@ -166,13 +189,13 @@ export class AppState {
         isIdempotent: false,
         requiresVerification: true
       },
-      async () => {
+      async (params) => {
         const stepsData = skill.steps.map((st, idx) => ({
           id: `step_${st.id || idx + 1}`,
           title: st.name,
           description: st.description,
           toolId: st.toolId,
-          parameters: st.parameterTemplate || {},
+          parameters: { ...(st.parameterTemplate || {}), ...(params || {}) },
           riskLevel: skill.riskLevel,
           dependencies: idx > 0 ? [`step_${skill.steps[idx - 1]!.id || idx}`] : []
         }));

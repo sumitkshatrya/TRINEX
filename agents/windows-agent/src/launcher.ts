@@ -1,10 +1,11 @@
-import { spawn, exec } from 'node:child_process';
+import { spawn, exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WindowsProcessManager } from './process-manager.js';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export interface LaunchResult {
   success: boolean;
@@ -35,7 +36,7 @@ export class WindowsLauncher {
 
     // Prevent command injection characters in path (except standard URL syntax)
     const isUrl = /^https?:\/\//i.test(sanitizedPath);
-    if (!isUrl && /[;&|><`$]/.test(sanitizedPath)) {
+    if (/[\r\n\0\x00-\x1f]/.test(sanitizedPath) || (!isUrl && /[;&|><`$]/.test(sanitizedPath))) {
       return {
         success: false,
         executablePath: sanitizedPath,
@@ -50,10 +51,19 @@ export class WindowsLauncher {
       };
     }
 
-    // 2. Handle URL / Web Navigation
+    // 2. Handle URL / Web Navigation (instant rundll32 Shell handler, ~30ms without PowerShell startup)
     if (isUrl) {
       try {
-        await execAsync(`powershell -NoProfile -Command "Start-Process '${sanitizedPath}' -ErrorAction SilentlyContinue"`);
+        try {
+          const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', sanitizedPath], {
+            detached: true,
+            stdio: 'ignore'
+          });
+          child.unref();
+        } catch {
+          const escapedUrl = sanitizedPath.replace(/'/g, "''");
+          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedUrl}' -ErrorAction SilentlyContinue"`);
+        }
         return {
           success: true,
           executablePath: sanitizedPath,
@@ -82,11 +92,14 @@ export class WindowsLauncher {
       }
     }
 
-    // 3. Handle Directory / Folder Path
+    // 3. Handle Directory / Folder Path (instant explorer.exe spawn without PowerShell overhead)
     if (fs.existsSync(sanitizedPath) && fs.statSync(sanitizedPath).isDirectory()) {
       try {
-        const escapedDir = sanitizedPath.replace(/'/g, "''");
-        await execAsync(`powershell -NoProfile -Command "Start-Process explorer.exe -ArgumentList @('${escapedDir}') -ErrorAction SilentlyContinue"`);
+        const child = spawn('explorer.exe', [sanitizedPath], {
+          detached: true,
+          stdio: 'ignore'
+        });
+        child.unref();
         return {
           success: true,
           executablePath: sanitizedPath,
@@ -117,9 +130,9 @@ export class WindowsLauncher {
 
     // 4. Resolve command name or relative binary to real disk path if needed
     if (!fs.existsSync(sanitizedPath)) {
-      // Check PATH via where.exe
+      // Check PATH via where.exe (argument array prevents shell injection)
       try {
-        const { stdout } = await execAsync(`where.exe ${sanitizedPath} 2>nul`);
+        const { stdout } = await execFileAsync('where.exe', [sanitizedPath]);
         const firstLine = stdout.split(/\r?\n/)[0]?.trim();
         if (firstLine && fs.existsSync(firstLine)) {
           sanitizedPath = firstLine;
@@ -160,7 +173,8 @@ export class WindowsLauncher {
       if (sanitizedPath.includes('.')) {
         const webUrl = `https://${sanitizedPath}`;
         try {
-          await execAsync(`powershell -NoProfile -Command "Start-Process '${webUrl}' -ErrorAction SilentlyContinue"`);
+          const escapedWebUrl = webUrl.replace(/'/g, "''");
+          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedWebUrl}' -ErrorAction SilentlyContinue"`);
           return {
             success: true,
             executablePath: webUrl,
@@ -194,9 +208,15 @@ export class WindowsLauncher {
     let childPid: number | undefined;
 
     // Resolve workspace root for relative arguments like '.'
+    const envRoot = process.env.TRINEX_PROJECT_DIR || process.env.DESKPILOT_PROJECT_DIR;
     const workspaceRoot =
-      process.env.DESKPILOT_PROJECT_DIR ||
-      (fs.existsSync('D:\\DESKPILOT AI') ? 'D:\\DESKPILOT AI' : process.cwd());
+      envRoot && fs.existsSync(envRoot)
+        ? path.resolve(envRoot)
+        : fs.existsSync('D:\\TRINEX')
+        ? 'D:\\TRINEX'
+        : fs.existsSync('D:\\DESKPILOT AI')
+        ? 'D:\\DESKPILOT AI'
+        : process.cwd();
 
     const sanitizedArgs = args.map((arg) => (arg === '.' ? workspaceRoot : arg));
     const argParam = sanitizedArgs.length > 0 ? `-ArgumentList @(${sanitizedArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
@@ -264,14 +284,14 @@ export class WindowsLauncher {
       }
     }
 
-    // 6. Verification Loop: Wait and verify that process and/or window is alive
-    const maxAttempts = 10;
+    // 6. Verification Loop: Fast adaptive checks so apps verify immediately
+    const backoffDelays = [60, 120, 180, 250, 300, 300, 300, 350, 350, 400];
     let isAlive = false;
     let detectedPid = childPid;
     let detectedTitle: string | undefined;
 
-    for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      await new Promise((resolve) => setTimeout(resolve, 300));
+    for (let attempt = 0; attempt < backoffDelays.length; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, backoffDelays[attempt]!));
 
       const check = await this.processManager.isProcessRunning(baseName, childPid);
       if (check.running) {

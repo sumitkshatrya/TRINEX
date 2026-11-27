@@ -1,7 +1,7 @@
 {
   "name": "deskpilot-ai",
   "version": "0.1.0",
-  "description": "DeskPilot AI — Universal AI Digital Environment and Automation Platform",
+  "description": "TRINEX — Intelligent AI-Powered Voice-First Personal Assistant and Automation Platform",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,9 +11,13 @@
     "tests"
   ],
   "scripts": {
-    "build": "npm run --workspaces --if-present build",
+    "build:packages": "npm --workspace=@deskpilot/shared-types --workspace=@deskpilot/secret-manager run build && npm --workspace=@deskpilot/context-graph --workspace=@deskpilot/permission-engine --workspace=@deskpilot/voice-engine run build && npm --workspace=@deskpilot/tool-registry run build && npm --workspace=@deskpilot/mission-engine run build",
+    "build:agents": "npm --workspace=@deskpilot/architect-agent --workspace=@deskpilot/browser-agent --workspace=@deskpilot/developer-agent --workspace=@deskpilot/researcher-agent --workspace=@deskpilot/windows-agent run build",
+    "build:apps": "npm --workspace=@deskpilot/api --workspace=@deskpilot/desktop --workspace=@deskpilot/web run build",
+    "build": "npm run build:packages && npm run build:agents && npm run build:apps",
     "test": "npm run --workspaces --if-present test",
-    "lint": "echo 'Linting workspaces...'",
+    "typecheck:tests": "tsc -p tests/tsconfig.json --noEmit",
+    "lint": "npm run typecheck:tests",
     "start:api": "npm --workspace=@deskpilot/api run dev",
     "start:web": "npm --workspace=@deskpilot/web run dev",
     "start:desktop": "npm --workspace=@deskpilot/desktop run dev"

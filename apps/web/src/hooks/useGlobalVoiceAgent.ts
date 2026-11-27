@@ -1,0 +1,1155 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { VoiceProfileId } from '@deskpilot/shared-types';
+import {
+  AppNavSection,
+  TimeGreetingResult,
+  VoiceCommandParser,
+  detectBrowserTimezone,
+  generateTimeBasedGreeting,
+  resolveEffectiveTimezone
+} from '@deskpilot/voice-engine';
+import {
+  audioPlaybackManager,
+  AudioPlaybackSnapshot
+} from '../services/AudioPlaybackManager';
+
+function getOrCreateGreetingSessionId(): string {
+  const key = 'trinex_greeting_session_id';
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      const existing = window.sessionStorage.getItem(key);
+      if (existing) return existing;
+      const created = `gsess_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+      window.sessionStorage.setItem(key, created);
+      return created;
+    }
+  } catch {}
+  return `gsess_mem_${Date.now()}`;
+}
+
+const sessionGreetingId = getOrCreateGreetingSessionId();
+const attemptedGreetingSessions = new Set<string>();
+
+export interface VoiceActionHandlers {
+  onNavigateSection: (section: AppNavSection) => void;
+  onSubmitPrompt: (prompt: string) => Promise<void>;
+  onEmergencyStop: (activate: boolean) => Promise<void>;
+  onRefreshApps: () => Promise<void>;
+  onClearAllMissions: () => Promise<void>;
+  onDeleteLatestMission: () => Promise<void>;
+  onApprovePendingStep: () => Promise<boolean>;
+  onRejectPendingStep: () => Promise<boolean>;
+  onRunLatestMission: () => Promise<boolean>;
+  onAddMemory: (content: string) => Promise<void>;
+}
+
+export interface GlobalVoiceAgentState {
+  voiceSnapshot: AudioPlaybackSnapshot;
+  isListening: boolean;
+  isHandsFree: boolean;
+  audioLevel: number;
+  livePromptText: string;
+  setLivePromptText: (text: string) => void;
+  voiceFeedbackText: string | null;
+  setVoiceFeedbackText: (text: string | null) => void;
+  micError: string | null;
+  sessionGreeting: TimeGreetingResult | null;
+  greetingAudioBlocked: boolean;
+  isSubmitting: boolean;
+  toggleHandsFree: () => void;
+  selectVoiceProfile: (voice: VoiceProfileId) => Promise<void>;
+  stopSpeaking: () => Promise<void>;
+  toggleMute: () => Promise<void>;
+  triggerMicListen: () => void;
+  playSessionGreeting: () => Promise<void>;
+  restartVoiceSession: () => Promise<void>;
+  submitCommand: (rawInput: string, options?: { fromVoice?: boolean }) => Promise<boolean>;
+}
+
+export function useGlobalVoiceAgent(
+  handlers: VoiceActionHandlers,
+  apiBase: string
+): GlobalVoiceAgentState {
+  const [livePromptText, setLivePromptText] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [voiceFeedbackText, setVoiceFeedbackText] = useState<string | null>(null);
+  const [micError, setMicError] = useState<string | null>(null);
+  const [sessionGreeting, setSessionGreeting] = useState<TimeGreetingResult | null>(null);
+  const [greetingAudioBlocked, setGreetingAudioBlocked] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [audioLevel, setAudioLevel] = useState(0);
+  const [isHandsFree, setIsHandsFree] = useState(true);
+  const [voiceSnapshot, setVoiceSnapshot] = useState<AudioPlaybackSnapshot>(() =>
+    audioPlaybackManager.getSnapshot()
+  );
+
+  const handlersRef = useRef(handlers);
+  handlersRef.current = handlers;
+
+  const isMountedRef = useRef<boolean>(true);
+  const streamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const animFrameRef = useRef<number | null>(null);
+  const isRecordingSliceRef = useRef<boolean>(false);
+  const lastSpeechTimeRef = useRef<number>(0);
+  const isProcessingRef = useRef<boolean>(false);
+  const isSubmittingRef = useRef<boolean>(false);
+  const handsFreeRef = useRef<boolean>(true);
+  const speechRecognitionRef = useRef<any>(null);
+  const interimCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transcribeAbortRef = useRef<AbortController | null>(null);
+  const transcribeGenRef = useRef<number>(0);
+  const lastSpeechRecAtRef = useRef<number>(0);
+  const lastAudioLevelReportRef = useRef<{ level: number; at: number }>({ level: 0, at: 0 });
+  const transientFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHandledTranscriptRef = useRef<{ text: string; at: number }>({
+    text: '',
+    at: 0
+  });
+  const hasAttemptedOnboardingRef = useRef<boolean>(false);
+  const pendingOnboardingOnGestureRef = useRef<boolean>(false);
+  const pendingGreetingOnGestureRef = useRef<string | null>(null);
+
+  const showTransientFeedback = useCallback((msg: string, durationMs = 2500) => {
+    if (!isMountedRef.current) return;
+    if (transientFeedbackTimerRef.current) {
+      clearTimeout(transientFeedbackTimerRef.current);
+      transientFeedbackTimerRef.current = null;
+    }
+    setVoiceFeedbackText(msg);
+    transientFeedbackTimerRef.current = setTimeout(() => {
+      transientFeedbackTimerRef.current = null;
+      if (isMountedRef.current) setVoiceFeedbackText(null);
+    }, durationMs);
+  }, []);
+
+  const selectVoiceProfile = useCallback(
+    async (voice: VoiceProfileId) => {
+      pendingOnboardingOnGestureRef.current = false;
+      setVoiceFeedbackText(
+        voice === 'female'
+          ? 'Switching to Female voice...'
+          : 'Switching to TRINEX male voice...'
+      );
+      await audioPlaybackManager.selectVoice(voice, { speakConfirmation: true });
+      showTransientFeedback(
+        voice === 'female' ? 'Female voice active.' : 'TRINEX male voice active.'
+      );
+    },
+    [showTransientFeedback]
+  );
+
+  const stopSpeaking = useCallback(async () => {
+    await audioPlaybackManager.stopAll('stopped_by_user');
+    showTransientFeedback('Voice playback stopped.', 2000);
+  }, [showTransientFeedback]);
+
+  const toggleMute = useCallback(async () => {
+    const nextMuted = !audioPlaybackManager.getSnapshot().config.isMuted;
+    await audioPlaybackManager.setMuted(nextMuted, { speakAck: !nextMuted });
+    showTransientFeedback(
+      nextMuted ? 'Voice output muted.' : 'Voice output resumed.',
+      2000
+    );
+  }, [showTransientFeedback]);
+
+  const isDuplicateTranscript = (text: string): boolean => {
+    const normalized = text
+      .toLowerCase()
+      .replace(/[^\w\s]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const now = Date.now();
+    if (
+      normalized &&
+      lastHandledTranscriptRef.current.text === normalized &&
+      now - lastHandledTranscriptRef.current.at < 2500
+    ) {
+      return true;
+    }
+    lastHandledTranscriptRef.current = { text: normalized, at: now };
+    return false;
+  };
+
+  const submitCommand = useCallback(
+    async (rawInput: string, options: { fromVoice?: boolean } = {}): Promise<boolean> => {
+      const trimmed = rawInput.trim();
+      if (!trimmed) return false;
+
+      const currentSnap = audioPlaybackManager.getSnapshot();
+      const awaitingSelection = !currentSnap.config.hasCompletedVoiceSetup;
+      const voiceCmd = VoiceCommandParser.parse(trimmed, { awaitingSelection });
+
+      if (voiceCmd) {
+        if (voiceCmd.type === 'switch_voice') {
+          setLivePromptText('');
+          await selectVoiceProfile(voiceCmd.voice);
+          return true;
+        }
+        if (voiceCmd.type === 'stop_speaking') {
+          setLivePromptText('');
+          await stopSpeaking();
+          return true;
+        }
+        if (voiceCmd.type === 'mute_voice') {
+          setLivePromptText('');
+          if (!currentSnap.config.isMuted) {
+            await audioPlaybackManager.setMuted(true);
+          } else {
+            await audioPlaybackManager.stopAll('mute_voice');
+          }
+          showTransientFeedback('Voice output muted.', 2000);
+          return true;
+        }
+        if (voiceCmd.type === 'resume_voice') {
+          setLivePromptText('');
+          await audioPlaybackManager.setMuted(false, { speakAck: true });
+          showTransientFeedback('Voice output resumed.', 2000);
+          return true;
+        }
+        if (voiceCmd.type === 'navigate_section') {
+          setLivePromptText('');
+          if (options.fromVoice) audioPlaybackManager.playChime('execute');
+          handlersRef.current.onNavigateSection(voiceCmd.section);
+          showTransientFeedback(`Opened ${voiceCmd.label}`, 2500);
+          void audioPlaybackManager.speak(`Opening ${voiceCmd.label}`);
+          return true;
+        }
+        if (voiceCmd.type === 'add_memory') {
+          setLivePromptText('');
+          if (options.fromVoice) audioPlaybackManager.playChime('execute');
+          await handlersRef.current.onAddMemory(voiceCmd.content);
+          handlersRef.current.onNavigateSection('personal_brain');
+          showTransientFeedback(`Saved to Personal Brain: "${voiceCmd.content}"`, 3000);
+          void audioPlaybackManager.speak('Saved to Personal Brain.');
+          return true;
+        }
+        if (voiceCmd.type === 'app_action') {
+          setLivePromptText('');
+          if (options.fromVoice) audioPlaybackManager.playChime('execute');
+          switch (voiceCmd.action) {
+            case 'emergency_stop':
+              await handlersRef.current.onEmergencyStop(true);
+              showTransientFeedback('Emergency STOP activated.', 3000);
+              return true;
+            case 'emergency_reset':
+              await handlersRef.current.onEmergencyStop(false);
+              showTransientFeedback('Emergency STOP reset.', 2500);
+              void audioPlaybackManager.speak('Emergency stop reset. Operations resumed.');
+              return true;
+            case 'refresh_apps':
+              await handlersRef.current.onRefreshApps();
+              handlersRef.current.onNavigateSection('digital_explorer');
+              showTransientFeedback('Refreshing Digital World apps...', 2500);
+              void audioPlaybackManager.speak('Scanning installed applications.');
+              return true;
+            case 'clear_missions':
+              await handlersRef.current.onClearAllMissions();
+              showTransientFeedback('Cleared all missions.', 2500);
+              void audioPlaybackManager.speak('All missions cleared.');
+              return true;
+            case 'delete_latest_mission':
+              await handlersRef.current.onDeleteLatestMission();
+              showTransientFeedback('Deleted latest mission.', 2500);
+              void audioPlaybackManager.speak('Latest mission deleted.');
+              return true;
+            case 'approve_pending': {
+              const ok = await handlersRef.current.onApprovePendingStep();
+              showTransientFeedback(
+                ok ? 'Approved pending mission step.' : 'No pending approvals found.',
+                2500
+              );
+              void audioPlaybackManager.speak(
+                ok ? 'Pending step approved.' : 'No pending approval steps found.'
+              );
+              return true;
+            }
+            case 'reject_pending': {
+              const ok = await handlersRef.current.onRejectPendingStep();
+              showTransientFeedback(
+                ok ? 'Rejected pending mission step.' : 'No pending approvals found.',
+                2500
+              );
+              void audioPlaybackManager.speak(
+                ok ? 'Pending step rejected.' : 'No pending approval steps found.'
+              );
+              return true;
+            }
+            case 'run_latest_mission': {
+              const ok = await handlersRef.current.onRunLatestMission();
+              showTransientFeedback(
+                ok ? 'Running latest mission.' : 'No mission available to run.',
+                2500
+              );
+              void audioPlaybackManager.speak(
+                ok ? 'Running latest mission.' : 'No mission available to run.'
+              );
+              return true;
+            }
+          }
+        }
+      }
+
+      if (isSubmittingRef.current && !options.fromVoice) return false;
+
+      isSubmittingRef.current = true;
+      setIsSubmitting(true);
+      const activeLabel =
+        currentSnap.config.selectedVoice === 'female' ? 'TRINEX AI' : 'TRINEX';
+      setVoiceFeedbackText(`${activeLabel} executing: "${trimmed}"...`);
+      if (options.fromVoice) {
+        // Play instant chime without TTS speech so mic stays uninterrupted for rapid follow-up commands
+        audioPlaybackManager.playChime('execute');
+      } else {
+        void audioPlaybackManager.speak(`${activeLabel} executing: ${trimmed}`);
+      }
+
+      try {
+        await handlersRef.current.onSubmitPrompt(trimmed);
+        if (isMountedRef.current) {
+          setLivePromptText('');
+          showTransientFeedback(`Executed: "${trimmed}"`, 2000);
+        }
+        return true;
+      } finally {
+        isSubmittingRef.current = false;
+        isProcessingRef.current = false;
+        if (isMountedRef.current) {
+          setIsSubmitting(false);
+        }
+      }
+    },
+    [selectVoiceProfile, showTransientFeedback, stopSpeaking]
+  );
+
+  const handleAudioSlice = useCallback(
+    async (blob: Blob) => {
+      // If Web SpeechRecognition is active, give it a brief 140ms window to emit interim/final first
+      // so we don't pay a redundant cloud audio upload round-trip
+      if (speechRecognitionRef.current) {
+        await new Promise((r) => setTimeout(r, 140));
+      }
+
+      if (
+        isProcessingRef.current ||
+        blob.size < 800 ||
+        audioPlaybackManager.isCurrentlySpeaking() ||
+        Date.now() - lastSpeechRecAtRef.current < 2200
+      ) {
+        isProcessingRef.current = false;
+        return;
+      }
+
+      isProcessingRef.current = true;
+      audioPlaybackManager.setProcessingState(true);
+      const myTranscribeGen = ++transcribeGenRef.current;
+
+      if (transcribeAbortRef.current) {
+        try {
+          transcribeAbortRef.current.abort('superseded');
+        } catch {}
+      }
+      const controller = new AbortController();
+      transcribeAbortRef.current = controller;
+
+      setVoiceFeedbackText('Analyzing your voice...');
+
+      try {
+        const base64Data = await new Promise<string | null>((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            const result = (reader.result as string)?.split(',')[1] || null;
+            resolve(result);
+          };
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+
+        if (
+          !base64Data ||
+          !isMountedRef.current ||
+          controller.signal.aborted ||
+          myTranscribeGen !== transcribeGenRef.current ||
+          Date.now() - lastSpeechRecAtRef.current < 3000
+        ) {
+          isProcessingRef.current = false;
+          audioPlaybackManager.setProcessingState(false);
+          if (isMountedRef.current) setVoiceFeedbackText(null);
+          return;
+        }
+
+        const targetBase = (() => {
+          try {
+            const custom = window.localStorage?.getItem('trinex_api_base')?.trim();
+            if (custom) return custom.replace(/\/+$/, '');
+          } catch {}
+          return apiBase;
+        })();
+
+        const res = await fetch(`${targetBase}/api/v1/voice/transcribe-audio`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            audioBase64: base64Data,
+            mimeType: blob.type || 'audio/webm'
+          }),
+          signal: controller.signal
+        });
+
+        if (
+          !isMountedRef.current ||
+          controller.signal.aborted ||
+          myTranscribeGen !== transcribeGenRef.current
+        ) {
+          isProcessingRef.current = false;
+          audioPlaybackManager.setProcessingState(false);
+          return;
+        }
+
+        if (!res.ok) {
+          throw new Error(`Transcription service returned HTTP ${res.status}`);
+        }
+
+        const data = await res.json();
+        const heard = data.rawTranscript?.trim();
+
+        if (heard) {
+          if (
+            isDuplicateTranscript(heard) ||
+            audioPlaybackManager.isLikelySelfEcho(heard)
+          ) {
+            isProcessingRef.current = false;
+            audioPlaybackManager.setProcessingState(false);
+            setVoiceFeedbackText(null);
+            return;
+          }
+
+          const clean = heard.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+          const isWakeWordOnly =
+            clean === 'hey trinex' ||
+            clean === 'trinex' ||
+            clean === 'suno trinex' ||
+            clean === 'hi trinex' ||
+            clean === 'hello trinex' ||
+            clean === 'hey trinax' ||
+            clean === 'trinax' ||
+            clean === 'suno trinax' ||
+            clean === 'hi trinax' ||
+            clean === 'hello trinax' ||
+            clean === 'hey trainex' ||
+            clean === 'trainex';
+
+          if (
+            isWakeWordOnly &&
+            audioPlaybackManager.getSnapshot().config.hasCompletedVoiceSetup
+          ) {
+            audioPlaybackManager.playChime('wake');
+            setVoiceFeedbackText('TRINEX: Haan boliye! (I am listening, what should I do?)');
+            audioPlaybackManager.setProcessingState(false);
+            void audioPlaybackManager.speak('Yes, I am listening');
+            isProcessingRef.current = false;
+          } else {
+            setLivePromptText(heard);
+            audioPlaybackManager.setProcessingState(false);
+            await submitCommand(heard, { fromVoice: true });
+            isProcessingRef.current = false;
+          }
+        } else {
+          setVoiceFeedbackText(null);
+          isProcessingRef.current = false;
+          audioPlaybackManager.setProcessingState(false);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError') {
+          console.warn('Transcription request error:', err);
+        }
+        if (isMountedRef.current) setVoiceFeedbackText(null);
+        isProcessingRef.current = false;
+        audioPlaybackManager.setProcessingState(false);
+      } finally {
+        if (transcribeAbortRef.current === controller) {
+          transcribeAbortRef.current = null;
+        }
+      }
+    },
+    [apiBase, submitCommand]
+  );
+
+  const startContinuousVadLoop = useCallback(() => {
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+    }
+
+    const analyser = analyserRef.current;
+    if (!analyser) return;
+
+    const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+    const tick = () => {
+      if (!handsFreeRef.current || !isMountedRef.current) {
+        if (lastAudioLevelReportRef.current.level !== 0) {
+          lastAudioLevelReportRef.current = { level: 0, at: Date.now() };
+          setAudioLevel(0);
+        }
+        return;
+      }
+
+      analyser.getByteFrequencyData(dataArray);
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        sum += dataArray[i];
+      }
+      const avg = sum / dataArray.length;
+      const level = Math.min(100, Math.round((avg / 128) * 100));
+      const now = Date.now();
+      const prevReport = lastAudioLevelReportRef.current;
+      if (
+        now - prevReport.at >= 80 &&
+        (Math.abs(level - prevReport.level) >= 3 || (level === 0 && prevReport.level !== 0))
+      ) {
+        lastAudioLevelReportRef.current = { level, at: now };
+        setAudioLevel(level);
+      }
+
+      const ttsActive = audioPlaybackManager.isCurrentlySpeaking();
+
+      if (level > 10 && !isProcessingRef.current && !ttsActive) {
+        lastSpeechTimeRef.current = now;
+
+        if (!isRecordingSliceRef.current && streamRef.current && streamRef.current.active) {
+          isRecordingSliceRef.current = true;
+          setIsListening(true);
+          audioPlaybackManager.setListeningState(true);
+          setVoiceFeedbackText('Hearing speech...');
+          audioChunksRef.current = [];
+
+          try {
+            const mr = new MediaRecorder(streamRef.current);
+            mediaRecorderRef.current = mr;
+
+            mr.ondataavailable = (e) => {
+              if (e.data && e.data.size > 0) {
+                audioChunksRef.current.push(e.data);
+              }
+            };
+
+            mr.onstop = () => {
+              isRecordingSliceRef.current = false;
+              if (mediaRecorderRef.current === mr) {
+                mediaRecorderRef.current = null;
+              }
+              if (isMountedRef.current) {
+                setIsListening(false);
+                audioPlaybackManager.setListeningState(false);
+              }
+              if (audioChunksRef.current.length > 0 && handsFreeRef.current) {
+                const chunkMime =
+                  mr.mimeType || audioChunksRef.current[0]?.type || 'audio/webm';
+                void handleAudioSlice(
+                  new Blob(audioChunksRef.current, { type: chunkMime })
+                );
+              }
+            };
+
+            mr.start(120);
+          } catch (err) {
+            console.warn('MediaRecorder slice error:', err);
+            isRecordingSliceRef.current = false;
+            setIsListening(false);
+            audioPlaybackManager.setListeningState(false);
+          }
+        }
+      } else if (
+        isRecordingSliceRef.current &&
+        (now - lastSpeechTimeRef.current > 550 || ttsActive)
+      ) {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {}
+        }
+      }
+
+      animFrameRef.current = requestAnimationFrame(tick);
+    };
+
+    animFrameRef.current = requestAnimationFrame(tick);
+  }, [handleAudioSlice]);
+
+  const initSpeechRecognition = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const SpeechRecognitionClass =
+      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+
+    if (!SpeechRecognitionClass) return;
+
+    try {
+      if (speechRecognitionRef.current) {
+        try {
+          speechRecognitionRef.current.onresult = null;
+          speechRecognitionRef.current.onerror = null;
+          speechRecognitionRef.current.onend = null;
+          speechRecognitionRef.current.abort();
+        } catch {}
+        speechRecognitionRef.current = null;
+      }
+
+      const recognition = new SpeechRecognitionClass();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = audioPlaybackManager.getSnapshot().config.language || 'en-IN';
+
+      const dispatchRecognizedSpeech = (spokenRaw: string) => {
+        const spoken = spokenRaw.trim();
+        if (spoken.length <= 1) return;
+        lastSpeechRecAtRef.current = Date.now();
+        if (isDuplicateTranscript(spoken)) {
+          return;
+        }
+
+        const clean = spoken.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+        const isWakeWordOnly =
+          /^(?:(?:hey|hay|hi|high|hair|hear|hello|suno|ok|okay)\s+)?(?:trinex|trinax|trainex|trimex|trynex|trinx|trenex|trinox)$/i.test(
+            clean
+          );
+
+        if (
+          isWakeWordOnly &&
+          audioPlaybackManager.getSnapshot().config.hasCompletedVoiceSetup
+        ) {
+          audioPlaybackManager.playChime('wake');
+          setVoiceFeedbackText('TRINEX: Haan boliye! (I am listening, what should I do?)');
+          void audioPlaybackManager.speak('Yes?');
+          setLivePromptText('');
+        } else {
+          void submitCommand(spoken, { fromVoice: true });
+        }
+      };
+
+      const isCompleteInterimCommand = (text: string): boolean => {
+        const awaitingSelection = !audioPlaybackManager.getSnapshot().config.hasCompletedVoiceSetup;
+        if (VoiceCommandParser.parse(text, { awaitingSelection })) {
+          return true;
+        }
+
+        const withoutWake = text
+          .toLowerCase()
+          .replace(/^(?:hey|hay|hi|high|hair|hear|hello|suno|ok|okay)?\s*(?:trinex|trinax|trainex|trimex|trynex|trinx|trenex|trinox)[,:\s]*/i, '')
+          .replace(/[^\w\s]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
+        if (!withoutWake || withoutWake.length < 4) return false;
+
+        // Do not fire while user is mid-sentence on a connector, preposition, or bare verb
+        if (
+          /\b(and|aur|then|phir|or|in|on|to|at|for|with|me|mein|par|pe|ka|ki|ke|the|a|an|my|this|that|open|launch|start|run|visit|close)$/i.test(
+            withoutWake
+          )
+        ) {
+          return false;
+        }
+
+        // English prefix verb: must have a meaningful target after the verb (e.g. "open chrome", not "open my")
+        const engPrefix = withoutWake.match(/^(?:please\s+)?(?:open|launch|start|run|visit|close)\s+(.+)$/i);
+        if (engPrefix) {
+          const rest = (engPrefix[1] || '').trim();
+          return rest.length >= 2 && !/^(my|mera|meri|the|a|an|this|that|karo|do)$/i.test(rest);
+        }
+
+        // Hinglish suffix verb: must have a meaningful target before the verb (e.g. "chrome kholo")
+        const hingSuffix = withoutWake.match(/^(.+?)\s+(?:open|kholo|khol|chalao|band|on)\s*(?:karo|do)?$/i);
+        if (hingSuffix) {
+          const target = (hingSuffix[1] || '').trim();
+          return target.length >= 2 && !/^(open|launch|start|run|karo|do|please)$/i.test(target);
+        }
+
+        return false;
+      };
+
+      recognition.onresult = (event: any) => {
+        let interimText = '';
+        let finalText = '';
+
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const item = event.results[i];
+          if (item.isFinal) {
+            finalText += item[0].transcript;
+          } else {
+            interimText += item[0].transcript;
+          }
+        }
+
+        const currentSpeech = (finalText || interimText).trim();
+        if (!currentSpeech) return;
+
+        // Ignore self-echo of the assistant's own speaker output
+        if (audioPlaybackManager.isLikelySelfEcho(currentSpeech)) {
+          return;
+        }
+
+        if (audioPlaybackManager.isCurrentlySpeaking()) {
+          // Interrupt TTS immediately for any genuine non-echo speech >= 2 chars
+          if (currentSpeech.length < 2) {
+            return;
+          }
+          void audioPlaybackManager.stopAll('mic_interruption');
+        }
+
+        setLivePromptText(currentSpeech);
+        setVoiceFeedbackText(`Listening: "${currentSpeech}"`);
+
+        if (interimCommitTimerRef.current) {
+          clearTimeout(interimCommitTimerRef.current);
+          interimCommitTimerRef.current = null;
+        }
+
+        if (finalText && finalText.trim().length > 1) {
+          dispatchRecognizedSpeech(finalText);
+          return;
+        }
+
+        // Target-aware Interim Fast-Path: only fires when a complete command + target is present
+        const trimmedInterim = interimText.trim();
+        if (isCompleteInterimCommand(trimmedInterim)) {
+          const hasCompound = /\b(and|aur|then|phir)\b/i.test(trimmedInterim);
+          const delayMs = hasCompound ? 850 : 650;
+          interimCommitTimerRef.current = setTimeout(() => {
+            interimCommitTimerRef.current = null;
+            if (handsFreeRef.current && isMountedRef.current) {
+              dispatchRecognizedSpeech(trimmedInterim);
+            }
+          }, delayMs);
+        }
+      };
+
+      recognition.onerror = (e: any) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          const msg =
+            'Microphone / Speech Recognition permission denied. Allow microphone access in browser settings and click Restart Voice.';
+          setMicError(msg);
+          audioPlaybackManager.setErrorState(msg);
+          setVoiceFeedbackText(msg);
+          speechRecognitionRef.current = null;
+          return;
+        }
+        if (e.error !== 'no-speech' && e.error !== 'aborted') {
+          console.warn('[WebSpeech] Recognition notice:', e.error);
+        }
+        if (handsFreeRef.current && isMountedRef.current) {
+          if (speechRecognitionRef.current === recognition) {
+            speechRecognitionRef.current = null;
+          }
+          setTimeout(() => {
+            if (
+              handsFreeRef.current &&
+              isMountedRef.current &&
+              !speechRecognitionRef.current
+            ) {
+              try {
+                initSpeechRecognition();
+              } catch {}
+            }
+          }, 800);
+        }
+      };
+
+      recognition.onend = () => {
+        if (handsFreeRef.current && isMountedRef.current) {
+          setTimeout(() => {
+            if (handsFreeRef.current && isMountedRef.current && speechRecognitionRef.current === recognition) {
+              try {
+                recognition.start();
+              } catch {
+                speechRecognitionRef.current = null;
+                try {
+                  initSpeechRecognition();
+                } catch {}
+              }
+            }
+          }, 300);
+        }
+      };
+
+      recognition.start();
+      speechRecognitionRef.current = recognition;
+    } catch (err: any) {
+      console.warn('[WebSpeech] Speech recognition notice:', err.message);
+    }
+  }, [submitCommand]);
+
+  const initHandsFreeMic = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.isSecureContext === false) {
+      const msg =
+        'Microphone access requires a secure context (HTTPS or localhost).';
+      setMicError(msg);
+      audioPlaybackManager.setErrorState(msg);
+      setVoiceFeedbackText(msg);
+      return;
+    }
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      initSpeechRecognition();
+      return;
+    }
+
+    try {
+      setMicError(null);
+      if (audioPlaybackManager.getSnapshot().playbackStatus === 'error') {
+        audioPlaybackManager.setErrorState(null);
+      }
+
+      if (!streamRef.current || !streamRef.current.active) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        });
+        if (!isMountedRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+      }
+
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx && (!audioContextRef.current || audioContextRef.current.state === 'closed')) {
+        const ctx = new AudioCtx();
+        audioContextRef.current = ctx;
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(streamRef.current);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 128;
+        source.connect(analyser);
+        analyserRef.current = analyser;
+      }
+
+      startContinuousVadLoop();
+      initSpeechRecognition();
+    } catch (err: any) {
+      const errName = err?.name || '';
+      const msg =
+        errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
+          ? 'Microphone permission denied. Allow microphone access and click Restart Voice.'
+          : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
+          ? 'No microphone input device detected.'
+          : errName === 'NotReadableError'
+          ? 'Microphone is busy in another application.'
+          : `Microphone initialization error: ${err?.message || err}`;
+      console.warn('[Hands-Free] Mic access notice:', msg);
+      if (isMountedRef.current) {
+        setMicError(msg);
+        setIsHandsFree(false);
+        handsFreeRef.current = false;
+        audioPlaybackManager.setErrorState(msg);
+        setVoiceFeedbackText(msg);
+      }
+    }
+  }, [initSpeechRecognition, startContinuousVadLoop]);
+
+  const stopHandsFree = useCallback(() => {
+    transcribeGenRef.current += 1;
+    if (interimCommitTimerRef.current) {
+      clearTimeout(interimCommitTimerRef.current);
+      interimCommitTimerRef.current = null;
+    }
+    if (transcribeAbortRef.current) {
+      try {
+        transcribeAbortRef.current.abort('hands_free_stopped');
+      } catch {}
+      transcribeAbortRef.current = null;
+    }
+    if (speechRecognitionRef.current) {
+      try {
+        speechRecognitionRef.current.onresult = null;
+        speechRecognitionRef.current.onerror = null;
+        speechRecognitionRef.current.onend = null;
+        speechRecognitionRef.current.abort();
+      } catch {}
+      speechRecognitionRef.current = null;
+    }
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        void audioContextRef.current.close();
+      } catch {}
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+    setIsListening(false);
+    audioPlaybackManager.setListeningState(false);
+    audioPlaybackManager.setProcessingState(false);
+    isRecordingSliceRef.current = false;
+    isProcessingRef.current = false;
+    lastAudioLevelReportRef.current = { level: 0, at: Date.now() };
+    setAudioLevel(0);
+  }, []);
+
+  const toggleHandsFree = useCallback(() => {
+    const next = !isHandsFree;
+    setIsHandsFree(next);
+    handsFreeRef.current = next;
+
+    if (next) {
+      void initHandsFreeMic();
+    } else {
+      stopHandsFree();
+      showTransientFeedback('Hands-free voice recognition paused.');
+    }
+  }, [initHandsFreeMic, isHandsFree, showTransientFeedback, stopHandsFree]);
+
+  const triggerMicListen = useCallback(() => {
+    if (audioPlaybackManager.isCurrentlySpeaking()) {
+      void audioPlaybackManager.stopAll('mic_interruption');
+    }
+    if (!isHandsFree) {
+      toggleHandsFree();
+    } else {
+      setVoiceFeedbackText('Listening now... Speak your command!');
+      try {
+        if (speechRecognitionRef.current) {
+          speechRecognitionRef.current.start();
+        } else {
+          initSpeechRecognition();
+        }
+      } catch {}
+    }
+  }, [initSpeechRecognition, isHandsFree, toggleHandsFree]);
+
+  const restartVoiceSession = useCallback(async () => {
+    stopHandsFree();
+    await audioPlaybackManager.stopAll('conversation_restarted', { notifyBackend: false });
+    audioPlaybackManager.setErrorState(null);
+    setMicError(null);
+    isSubmittingRef.current = false;
+    isProcessingRef.current = false;
+    setIsSubmitting(false);
+    setLivePromptText('');
+    setIsHandsFree(true);
+    handsFreeRef.current = true;
+    await initHandsFreeMic();
+    if (audioPlaybackManager.getSnapshot().config.hasCompletedVoiceSetup) {
+      void audioPlaybackManager.speak('Voice assistant restarted and ready.');
+    }
+    showTransientFeedback('Voice conversation restarted.', 2500);
+  }, [initHandsFreeMic, showTransientFeedback, stopHandsFree]);
+
+  const playSessionGreeting = useCallback(async () => {
+    const cfg = audioPlaybackManager.getSnapshot().config;
+    const { timezone } = resolveEffectiveTimezone({
+      timezoneMode: cfg.timezoneMode,
+      manualTimezone: cfg.manualTimezone,
+      detectedTimezone: cfg.detectedTimezone,
+      browserTimezone: detectBrowserTimezone()
+    });
+    const greeting = generateTimeBasedGreeting({ timeZone: timezone });
+    setSessionGreeting(greeting);
+    pendingGreetingOnGestureRef.current = null;
+    setGreetingAudioBlocked(false);
+
+    if (cfg.isMuted || cfg.voiceEnabled === false) {
+      await audioPlaybackManager.setMuted(false, { speakAck: false });
+    }
+    const outcome = await audioPlaybackManager.speak(greeting.message, {
+      voice: cfg.selectedVoice || 'female',
+      reason: 'manual_greeting_playback'
+    });
+    if (!outcome.played && (outcome.reason === 'autoplay_blocked' || outcome.reason === 'play_rejected')) {
+      setGreetingAudioBlocked(true);
+    }
+  }, []);
+
+  const initHandsFreeMicRef = useRef(initHandsFreeMic);
+  initHandsFreeMicRef.current = initHandsFreeMic;
+  const initSpeechRecognitionRef = useRef(initSpeechRecognition);
+  initSpeechRecognitionRef.current = initSpeechRecognition;
+  const stopHandsFreeRef = useRef(stopHandsFree);
+  stopHandsFreeRef.current = stopHandsFree;
+
+  useEffect(() => {
+    const unsub = audioPlaybackManager.subscribe((snap) => {
+      if (isMountedRef.current) {
+        setVoiceSnapshot(snap);
+        if (snap.config.greetingEnabled === false) {
+          setSessionGreeting(null);
+        } else {
+          const { timezone } = resolveEffectiveTimezone({
+            timezoneMode: snap.config.timezoneMode,
+            manualTimezone: snap.config.manualTimezone,
+            detectedTimezone: snap.config.detectedTimezone,
+            browserTimezone: detectBrowserTimezone()
+          });
+          setSessionGreeting((prev) => {
+            if (prev && prev.timeZone === timezone) return prev;
+            return generateTimeBasedGreeting({ timeZone: timezone });
+          });
+        }
+      }
+    });
+    return unsub;
+  }, []);
+
+  useEffect(() => {
+    let effectCancelled = false;
+    isMountedRef.current = true;
+    handsFreeRef.current = true;
+    audioPlaybackManager.reactivate();
+
+    const bootstrapVoice = async () => {
+      const loadedConfig = await audioPlaybackManager.loadConfig();
+      if (effectCancelled || !isMountedRef.current) return;
+
+      const browserTz = detectBrowserTimezone();
+      const { timezone } = resolveEffectiveTimezone({
+        timezoneMode: loadedConfig.timezoneMode,
+        manualTimezone: loadedConfig.manualTimezone,
+        detectedTimezone: loadedConfig.detectedTimezone,
+        browserTimezone: browserTz
+      });
+
+      if (loadedConfig.detectedTimezone !== browserTz) {
+        void audioPlaybackManager.updatePreferences({ detectedTimezone: browserTz });
+      }
+
+      const greeting = generateTimeBasedGreeting({ timeZone: timezone });
+      if (loadedConfig.greetingEnabled !== false && !effectCancelled && isMountedRef.current) {
+        setSessionGreeting(greeting);
+      }
+
+      // Start microphone pipeline immediately without blocking on greeting/onboarding speech
+      void initHandsFreeMicRef.current();
+
+      if (
+        (!loadedConfig.hasCompletedVoiceSetup || !loadedConfig.selectedVoice) &&
+        !hasAttemptedOnboardingRef.current
+      ) {
+        hasAttemptedOnboardingRef.current = true;
+        const result = await audioPlaybackManager.speakOnboardingPrompt();
+        if (!result.played && !effectCancelled && isMountedRef.current) {
+          pendingOnboardingOnGestureRef.current = true;
+          setGreetingAudioBlocked(true);
+        }
+        return;
+      }
+
+      // Idempotent time-based greeting: strictly once per session
+      if (
+        loadedConfig.greetingEnabled !== false &&
+        loadedConfig.autoGreetingEnabled !== false &&
+        loadedConfig.voiceEnabled !== false &&
+        !loadedConfig.isMuted &&
+        !attemptedGreetingSessions.has(sessionGreetingId)
+      ) {
+        attemptedGreetingSessions.add(sessionGreetingId);
+        const result = await audioPlaybackManager.speakGreeting(
+          greeting.message,
+          sessionGreetingId
+        );
+        if (!result.played && effectCancelled) {
+          attemptedGreetingSessions.delete(sessionGreetingId);
+          return;
+        }
+        if (
+          !result.played &&
+          !effectCancelled &&
+          isMountedRef.current &&
+          (result.reason === 'autoplay_blocked' || result.reason === 'play_rejected')
+        ) {
+          pendingGreetingOnGestureRef.current = greeting.message;
+          setGreetingAudioBlocked(true);
+        }
+      }
+    };
+
+    void bootstrapVoice();
+
+    const handleUnlock = () => {
+      if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+        void audioContextRef.current.resume().catch(() => {});
+      }
+      if (handsFreeRef.current && !speechRecognitionRef.current) {
+        initSpeechRecognitionRef.current();
+      }
+      if (
+        pendingOnboardingOnGestureRef.current &&
+        !audioPlaybackManager.getSnapshot().config.hasCompletedVoiceSetup
+      ) {
+        pendingOnboardingOnGestureRef.current = false;
+        setGreetingAudioBlocked(false);
+        void audioPlaybackManager.speakOnboardingPrompt();
+        return;
+      }
+      if (pendingGreetingOnGestureRef.current) {
+        const msg = pendingGreetingOnGestureRef.current;
+        pendingGreetingOnGestureRef.current = null;
+        setGreetingAudioBlocked(false);
+        void audioPlaybackManager.speakGreeting(msg, sessionGreetingId);
+      }
+    };
+
+    window.addEventListener('click', handleUnlock);
+    window.addEventListener('keydown', handleUnlock);
+    window.addEventListener('mousemove', handleUnlock, { once: true });
+    window.addEventListener('touchstart', handleUnlock, { once: true });
+
+    return () => {
+      effectCancelled = true;
+      isMountedRef.current = false;
+      if (transientFeedbackTimerRef.current) {
+        clearTimeout(transientFeedbackTimerRef.current);
+        transientFeedbackTimerRef.current = null;
+      }
+      window.removeEventListener('click', handleUnlock);
+      window.removeEventListener('keydown', handleUnlock);
+      window.removeEventListener('mousemove', handleUnlock);
+      window.removeEventListener('touchstart', handleUnlock);
+      stopHandsFreeRef.current();
+      // Do NOT call dispose() on singleton here so React 18 StrictMode remounts cleanly
+      void audioPlaybackManager.stopAll('hook_unmounted', { notifyBackend: false });
+    };
+  }, []);
+
+  return {
+    voiceSnapshot,
+    isListening,
+    isHandsFree,
+    audioLevel,
+    livePromptText,
+    setLivePromptText,
+    voiceFeedbackText,
+    setVoiceFeedbackText,
+    micError,
+    sessionGreeting,
+    greetingAudioBlocked,
+    isSubmitting,
+    toggleHandsFree,
+    selectVoiceProfile,
+    stopSpeaking,
+    toggleMute,
+    triggerMicListen,
+    playSessionGreeting,
+    restartVoiceSession,
+    submitCommand
+  };
+}

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Sidebar, NavSection } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { CommandCenter } from './views/CommandCenter';
@@ -12,6 +12,8 @@ import { IntegrationsHub } from './views/IntegrationsHub';
 import { Marketplace } from './views/Marketplace';
 import { SecurityCenter } from './views/SecurityCenter';
 import { Settings } from './views/Settings';
+import { audioPlaybackManager } from './services/AudioPlaybackManager';
+import { useGlobalVoiceAgent } from './hooks/useGlobalVoiceAgent';
 import {
   Mission,
   DiscoveredApp,
@@ -23,19 +25,33 @@ import {
   WsMessage
 } from '@deskpilot/shared-types';
 
-export const API_BASE =
-  typeof window !== 'undefined' &&
-  (window.location.protocol === 'file:' || window.location.port === '5173')
-    ? 'http://localhost:4000'
-    : '';
+export function resolveApiBase(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      const custom = window.localStorage.getItem('trinex_api_base')?.trim();
+      if (custom) return custom.replace(/\/+$/, '');
+    }
+  } catch {}
+  if (
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'file:' || window.location.port === '5173')
+  ) {
+    return 'http://localhost:4000';
+  }
+  return '';
+}
+
+export const API_BASE = resolveApiBase();
 
 export const apiFetch = (url: string, init?: RequestInit) => {
-  const target = url.startsWith('/') ? `${API_BASE}${url}` : url;
+  const base = resolveApiBase();
+  const target = url.startsWith('/') ? `${base}${url}` : url;
   return fetch(target, init);
 };
 
 export const App: React.FC = () => {
   const [currentSection, setCurrentSection] = useState<NavSection>('command_center');
+  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [orbState, setOrbState] = useState<OrbState>('idle');
   const [missions, setMissions] = useState<Mission[]>([]);
   const [selectedMission, setSelectedMission] = useState<Mission | null>(null);
@@ -47,105 +63,54 @@ export const App: React.FC = () => {
   const [isEmergencyStopActive, setIsEmergencyStopActive] = useState(false);
   const [emergencyStopReason, setEmergencyStopReason] = useState<string | null>(null);
   const [preAuthorizedScopes, setPreAuthorizedScopes] = useState<string[]>([]);
+  const selectedMissionIdRef = useRef<string | null>(null);
+  selectedMissionIdRef.current = selectedMission?.id || null;
 
-  // 1. WebSocket Connection Setup
-  useEffect(() => {
-    let ws: WebSocket | null = null;
-    let reconnectTimeout: any = null;
-
-    const connectWs = () => {
-      try {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // Connect directly to backend on port 4000 in dev mode or Electron file protocol
-        const wsUrl =
-          window.location.protocol === 'file:' || window.location.port === '5173'
-            ? 'ws://localhost:4000/ws'
-            : `${protocol}//${window.location.host}/ws`;
-        ws = new WebSocket(wsUrl);
-
-        ws.onopen = () => {
-          console.log('[WebSocket] Connected to DeskPilot AI backend');
-        };
-
-        ws.onmessage = (event) => {
-          try {
-            const data: WsMessage = JSON.parse(event.data);
-            handleWsMessage(data);
-          } catch (err) {
-            console.error('Error parsing WebSocket event:', err);
-          }
-        };
-
-        ws.onclose = () => {
-          reconnectTimeout = setTimeout(connectWs, 3000);
-        };
-
-        ws.onerror = () => {
-          ws?.close();
-        };
-      } catch {
-        reconnectTimeout = setTimeout(connectWs, 3000);
-      }
-    };
-
-    connectWs();
-    return () => {
-      clearTimeout(reconnectTimeout);
-      ws?.close();
-    };
-  }, []);
-
-  const handleWsMessage = (msg: WsMessage) => {
-    if (msg.event === 'orb.state_changed') {
-      setOrbState(msg.payload.orbState);
-    } else if (msg.event.startsWith('mission.')) {
-      fetchMissions();
-    } else if (msg.event === 'audit.emitted') {
-      fetchAuditLogs();
-    }
-  };
-
-  // 2. Fetch Initial Data
-  useEffect(() => {
-    fetchMissions();
-    fetchApps();
-    fetchProcesses();
-    fetchPermissions();
-    fetchMemories();
-    fetchAuditLogs();
-  }, []);
-
-  const fetchMissions = async () => {
+  const fetchMissions = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/missions');
       const data = await res.json();
       if (data.success) {
         setMissions(data.missions);
-        if (selectedMission) {
-          const updated = data.missions.find((m: Mission) => m.id === selectedMission.id);
-          if (updated) setSelectedMission(updated);
+        const currentId = selectedMissionIdRef.current;
+        if (currentId) {
+          const updated = data.missions.find((m: Mission) => m.id === currentId);
+          setSelectedMission(updated || null);
         }
       }
     } catch {}
-  };
+  }, []);
 
-  const fetchApps = async () => {
+  const fetchResources = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/v1/resources');
+      const data = await res.json();
+      if (data.success && Array.isArray(data.nodes)) {
+        setContextNodes(data.nodes);
+      }
+    } catch {}
+  }, []);
+
+  const fetchApps = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/apps');
       const data = await res.json();
-      if (data.success) setDiscoveredApps(data.apps);
+      if (data.success) {
+        setDiscoveredApps(data.apps);
+        void fetchResources();
+      }
     } catch {}
-  };
+  }, [fetchResources]);
 
-  const fetchProcesses = async () => {
+  const fetchProcesses = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/apps/processes');
       const data = await res.json();
       if (data.success) setProcesses(data.processes);
     } catch {}
-  };
+  }, []);
 
-  const fetchPermissions = async () => {
+  const fetchPermissions = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/permissions');
       const data = await res.json();
@@ -155,23 +120,125 @@ export const App: React.FC = () => {
         setPreAuthorizedScopes(data.preAuthorizedScopes);
       }
     } catch {}
-  };
+  }, []);
 
-  const fetchMemories = async () => {
+  const fetchMemories = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/memory');
       const data = await res.json();
       if (data.success) setMemories(data.memory);
     } catch {}
-  };
+  }, []);
 
-  const fetchAuditLogs = async () => {
+  const fetchAuditLogs = useCallback(async () => {
     try {
       const res = await apiFetch('/api/v1/audit');
       const data = await res.json();
       if (data.success) setAuditLogs(data.auditLogs);
     } catch {}
-  };
+  }, []);
+
+  const handleWsMessage = useCallback(
+    (msg: WsMessage) => {
+      if (msg.event === 'orb.state_changed') {
+        setOrbState(msg.payload.orbState);
+      } else if (msg.event.startsWith('mission.')) {
+        void fetchMissions();
+      } else if (msg.event === 'audit.emitted') {
+        void fetchAuditLogs();
+      } else if (msg.event === 'voice.config_updated' && msg.payload?.voiceConfig) {
+        audioPlaybackManager.handleRemoteConfigUpdate(msg.payload.voiceConfig);
+      } else if (msg.event === 'voice.playback_stopped') {
+        const reason = msg.payload?.reason;
+        const prevSessionId = msg.payload?.previousSessionId;
+        const currentSessionId = audioPlaybackManager.getSnapshot().activeSessionId;
+        const isExplicitStop =
+          reason === 'stopped_via_api' ||
+          reason === 'stopped_by_user' ||
+          reason === 'muted';
+        if (isExplicitStop || (prevSessionId && currentSessionId === prevSessionId)) {
+          void audioPlaybackManager.stopAll('ws_remote_stop', { notifyBackend: false });
+        }
+      }
+    },
+    [fetchAuditLogs, fetchMissions]
+  );
+
+  const handleWsMessageRef = useRef(handleWsMessage);
+  handleWsMessageRef.current = handleWsMessage;
+
+  // 1. WebSocket Connection Setup
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
+    let disposed = false;
+
+    const connectWs = () => {
+      if (disposed) return;
+      try {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        // Connect directly to backend on port 4000 in dev mode or Electron file protocol
+        const base = resolveApiBase();
+        const wsUrl = base
+          ? `${base.replace(/^http/, 'ws')}/ws`
+          : `${protocol}//${window.location.host}/ws`;
+        ws = new WebSocket(wsUrl);
+
+        ws.onopen = () => {
+          console.log('[WebSocket] Connected to TRINEX AI backend');
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const data: WsMessage = JSON.parse(event.data);
+            handleWsMessageRef.current(data);
+          } catch (err) {
+            console.error('Error parsing WebSocket event:', err);
+          }
+        };
+
+        ws.onclose = () => {
+          if (!disposed) {
+            reconnectTimeout = setTimeout(connectWs, 3000);
+          }
+        };
+
+        ws.onerror = () => {
+          ws?.close();
+        };
+      } catch {
+        if (!disposed) {
+          reconnectTimeout = setTimeout(connectWs, 3000);
+        }
+      }
+    };
+
+    connectWs();
+    return () => {
+      disposed = true;
+      if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      ws?.close();
+    };
+  }, []);
+
+  // 2. Fetch Initial Data
+  useEffect(() => {
+    void fetchMissions();
+    void fetchApps();
+    void fetchProcesses();
+    void fetchPermissions();
+    void fetchMemories();
+    void fetchAuditLogs();
+    void fetchResources();
+
+    const handleBeforeUnload = () => {
+      audioPlaybackManager.dispose();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
 
   // 3. User Actions Handlers
   const handleSubmitPrompt = async (prompt: string) => {
@@ -183,10 +250,12 @@ export const App: React.FC = () => {
         body: JSON.stringify({ prompt, autoStart: true })
       });
       const data = await res.json();
-      if (data.success) {
+      if (res.ok && data.success) {
         setSelectedMission(data.mission);
         setCurrentSection('mission_control');
         fetchMissions();
+      } else {
+        setOrbState('failed');
       }
     } catch (err) {
       console.error(err);
@@ -217,6 +286,9 @@ export const App: React.FC = () => {
   };
 
   const handleEmergencyStopToggle = async () => {
+    if (!isEmergencyStopActive) {
+      void audioPlaybackManager.stopAll('emergency_stop');
+    }
     try {
       const endpoint = isEmergencyStopActive
         ? '/api/v1/permissions/emergency-stop/reset'
@@ -258,13 +330,21 @@ export const App: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stepId })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSelectedMission(data.mission);
         fetchMissions();
         fetchAuditLogs();
+      } else {
+        if (res.status === 404 && selectedMissionIdRef.current === missionId) {
+          setSelectedMission(null);
+        }
+        fetchMissions();
+        fetchAuditLogs();
       }
-    } catch {}
+    } catch {
+      fetchMissions();
+    }
   };
 
   const handleRejectStep = async (missionId: string, stepId: string) => {
@@ -274,13 +354,21 @@ export const App: React.FC = () => {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ stepId, reason: 'Rejected by user via Mission Control' })
       });
-      const data = await res.json();
-      if (data.success) {
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success) {
         setSelectedMission(data.mission);
         fetchMissions();
         fetchAuditLogs();
+      } else {
+        if (res.status === 404 && selectedMissionIdRef.current === missionId) {
+          setSelectedMission(null);
+        }
+        fetchMissions();
+        fetchAuditLogs();
       }
-    } catch {}
+    } catch {
+      fetchMissions();
+    }
   };
 
   const handleCancelMission = async (id: string) => {
@@ -370,18 +458,78 @@ export const App: React.FC = () => {
 
   const pendingApprovalsCount = missions.filter((m) => m.status === 'awaiting_approval').length;
 
+  const voiceAgent = useGlobalVoiceAgent(
+    {
+      onNavigateSection: (section) => setCurrentSection(section),
+      onSubmitPrompt: handleSubmitPrompt,
+      onEmergencyStop: async (activate) => {
+        if (activate) {
+          void audioPlaybackManager.stopAll('emergency_stop');
+        }
+        const endpoint = activate
+          ? '/api/v1/permissions/emergency-stop'
+          : '/api/v1/permissions/emergency-stop/reset';
+        const res = await apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Triggered via voice command' })
+        });
+        const data = await res.json();
+        if (data.success) {
+          setIsEmergencyStopActive(data.emergencyStopActive);
+          fetchPermissions();
+          fetchAuditLogs();
+          fetchMissions();
+        }
+      },
+      onRefreshApps: fetchApps,
+      onClearAllMissions: handleClearAllMissions,
+      onDeleteLatestMission: async () => {
+        if (missions.length > 0) {
+          await handleDeleteMission(missions[0]!.id);
+        }
+      },
+      onApprovePendingStep: async () => {
+        const pendingMission = missions.find((m) => m.status === 'awaiting_approval');
+        const pendingStep = pendingMission?.steps.find((s) => s.status === 'awaiting_approval');
+        if (!pendingMission || !pendingStep) return false;
+        await handleApproveStep(pendingMission.id, pendingStep.id);
+        return true;
+      },
+      onRejectPendingStep: async () => {
+        const pendingMission = missions.find((m) => m.status === 'awaiting_approval');
+        const pendingStep = pendingMission?.steps.find((s) => s.status === 'awaiting_approval');
+        if (!pendingMission || !pendingStep) return false;
+        await handleRejectStep(pendingMission.id, pendingStep.id);
+        return true;
+      },
+      onRunLatestMission: async () => {
+        const target = selectedMission || missions[0];
+        if (!target) return false;
+        await handleRunMission(target.id);
+        return true;
+      },
+      onAddMemory: async (content) => {
+        await handleAddMemory('user_instruction', 'voice_note', content);
+      }
+    },
+    API_BASE
+  );
+
   return (
-    <div className="flex h-screen w-screen bg-background text-gray-100 overflow-hidden font-sans">
-      {/* Primary Sidebar */}
+    <div className="flex h-dvh w-full max-w-full bg-background text-gray-100 overflow-hidden font-sans">
+      {/* Primary Sidebar (Persistent on Desktop, Drawer on Mobile/Tablet) */}
       <Sidebar
         currentSection={currentSection}
         onSelectSection={setCurrentSection}
         activeMissionCount={activeMissions.length}
         pendingApprovalCount={pendingApprovalsCount}
+        isMobileOpen={isMobileMenuOpen}
+        onCloseMobile={() => setIsMobileMenuOpen(false)}
       />
 
       {/* Main Content Area */}
-      <div className="flex-1 flex flex-col h-screen overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden">
         <TopHeader
           title={
             currentSection === 'command_center'
@@ -409,14 +557,16 @@ export const App: React.FC = () => {
           orbState={orbState}
           isEmergencyStopActive={isEmergencyStopActive}
           onEmergencyStopToggle={handleEmergencyStopToggle}
+          onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
+          voiceAgent={voiceAgent}
         />
 
-        <main className="flex-1 flex overflow-hidden">
+        <main className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
           {currentSection === 'command_center' && (
             <CommandCenter
               orbState={orbState}
               recentMissions={missions}
-              onSubmitPrompt={handleSubmitPrompt}
+              voiceAgent={voiceAgent}
               onDirectLaunchApp={handleDirectLaunchApp}
               onSelectMission={(m) => {
                 setSelectedMission(m);
@@ -452,10 +602,17 @@ export const App: React.FC = () => {
 
           {currentSection === 'skill_forge' && (
             <SkillForge
-              onNavigateToMission={(missionId) => {
-                fetchMissions();
-                setSelectedMission(missions.find((m) => m.id === missionId) || null);
+              onNavigateToMission={async (missionId) => {
+                selectedMissionIdRef.current = missionId;
                 setCurrentSection('mission_control');
+                try {
+                  const res = await apiFetch(`/api/v1/missions/${missionId}`);
+                  const data = await res.json();
+                  if (data.success && data.mission) {
+                    setSelectedMission(data.mission);
+                  }
+                } catch {}
+                void fetchMissions();
               }}
             />
           )}

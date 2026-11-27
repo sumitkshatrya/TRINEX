@@ -1,0 +1,70 @@
+# ==============================================================================
+# TRINEX AI — Production Docker Compose Orchestration
+# ==============================================================================
+version: '3.8'
+
+services:
+  # Core TRINEX API & Orchestration Engine
+  deskpilot-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: deskpilot-api
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      - NODE_ENV=production
+      - PORT=4000
+      - HOST=0.0.0.0
+      - RATE_LIMIT_WINDOW_MS=60000
+      - RATE_LIMIT_MAX_REQUESTS=3000
+      - ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+    volumes:
+      - deskpilot-state:/app/apps/api/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4000/api/v1/health/liveness"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 2048M
+        reservations:
+          cpus: '0.5'
+          memory: 512M
+    networks:
+      - deskpilot-network
+
+  # TRINEX Command Center Web UI
+  deskpilot-web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: deskpilot-web
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - VITE_API_URL=http://localhost:4000
+    depends_on:
+      deskpilot-api:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 512M
+    networks:
+      - deskpilot-network
+
+volumes:
+  deskpilot-state:
+    driver: local
+
+networks:
+  deskpilot-network:
+    driver: bridge

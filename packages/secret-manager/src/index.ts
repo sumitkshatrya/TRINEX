@@ -197,9 +197,15 @@ export class SecretManager {
         if (
           lowerKey.includes('secret') ||
           lowerKey.includes('password') ||
+          lowerKey.includes('passphrase') ||
           lowerKey.includes('token') ||
           lowerKey.includes('apikey') ||
-          lowerKey.includes('auth')
+          lowerKey.includes('private_key') ||
+          lowerKey.includes('privatekey') ||
+          lowerKey.includes('credential') ||
+          lowerKey.includes('cookie') ||
+          lowerKey.includes('auth') ||
+          lowerKey === 'jwt'
         ) {
           redactedObj[key] = '[REDACTED]';
         } else {

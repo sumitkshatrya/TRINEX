@@ -1,94 +1,299 @@
 import { Router } from 'express';
-import { execFile } from 'node:child_process';
-import { LanguageDetector } from '@deskpilot/voice-engine';
+import { z } from 'zod';
+import {
+  LanguageDetector,
+  VOICE_ONBOARDING_PROMPT,
+  generateTimeBasedGreeting,
+  isValidIanaTimezone,
+  resolveEffectiveTimezone
+} from '@deskpilot/voice-engine';
+import {
+  PlaybackStatusSchema,
+  TimezoneModeSchema,
+  VoiceProfileIdSchema,
+  VoiceProviderIdSchema
+} from '@deskpilot/shared-types';
 import { AppState } from '../state.js';
+import { validateBody } from '../middleware/validation.js';
+
+const VoiceSpeakSchema = z.object({
+  text: z
+    .string()
+    .min(1, 'Text is required for speech synthesis')
+    .max(1000, 'Text exceeds limit of 1000 characters'),
+  language: z.string().optional(),
+  voice: VoiceProfileIdSchema.optional(),
+  provider: VoiceProviderIdSchema.optional(),
+  userId: z.string().min(1).optional(),
+  sessionId: z.string().optional()
+});
+
+const VoiceConfigUpdateSchema = z.object({
+  userId: z.string().min(1).optional(),
+  selectedVoice: VoiceProfileIdSchema.nullable().optional(),
+  hasCompletedVoiceSetup: z.boolean().optional(),
+  voiceProvider: VoiceProviderIdSchema.optional(),
+  voiceId: z.string().optional(),
+  language: z.string().optional(),
+  isMuted: z.boolean().optional(),
+  voiceEnabled: z.boolean().optional(),
+  greetingEnabled: z.boolean().optional(),
+  autoGreetingEnabled: z.boolean().optional(),
+  speechRate: z.number().min(0.5).max(2.0).optional(),
+  speechVolume: z.number().min(0).max(1).optional(),
+  timezoneMode: TimezoneModeSchema.optional(),
+  manualTimezone: z
+    .string()
+    .refine((tz) => tz === '' || isValidIanaTimezone(tz), 'Invalid IANA timezone identifier')
+    .optional(),
+  detectedTimezone: z
+    .string()
+    .refine((tz) => tz === '' || isValidIanaTimezone(tz), 'Invalid IANA timezone identifier')
+    .optional(),
+  playbackStatus: PlaybackStatusSchema.optional()
+});
+
+const VoiceStopSchema = z.object({
+  userId: z.string().min(1).optional(),
+  reason: z.string().optional()
+});
+
+const VoiceTranscribeAudioSchema = z.object({
+  audioBase64: z
+    .string()
+    .min(1, 'audioBase64 string is required')
+    .max(8_000_000, 'Audio payload exceeds maximum allowed size'),
+  mimeType: z
+    .string()
+    .regex(/^audio\/[a-zA-Z0-9.+-]+(?:;\s*codecs=[^\s;]+)?$/, 'Invalid audio mimeType')
+    .optional()
+    .default('audio/webm'),
+  promptHint: z.string().max(300).optional()
+});
+
+const VoiceTranscribeSchema = z.object({
+  text: z.string().min(1, 'Transcript text is required').max(2000)
+});
+
+function resolveUserId(req: any): string {
+  const fromBody = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const fromQuery = typeof req.query?.userId === 'string' ? req.query.userId.trim() : '';
+  const fromHeader =
+    typeof req.headers?.['x-user-id'] === 'string' ? req.headers['x-user-id'].trim() : '';
+  const candidate = fromBody || fromQuery || fromHeader || 'default';
+  if (
+    candidate === '__proto__' ||
+    candidate === 'constructor' ||
+    candidate === 'prototype' ||
+    !/^[a-zA-Z0-9_.-]{1,64}$/.test(candidate)
+  ) {
+    return 'default';
+  }
+  return candidate;
+}
 
 export function createVoiceRouter(state: AppState): Router {
   const router = Router();
 
-  // Status of Voice System
+  // Status & Capabilities of Voice System
   router.get('/voice/status', (req, res) => {
+    const userId = resolveUserId(req);
+    const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
+    const voiceConfig = state.voiceSessionManager.getConfig(userId);
+    const activeSession = state.voiceSessionManager.getActiveSession(userId);
+
     res.json({
       success: true,
       supportedLanguages: ['hi', 'hinglish', 'en'],
       nativeTtsAvailable: process.platform === 'win32',
       speechRecognitionMode: 'hybrid_web_and_local',
-      aiVoiceApiKeyConfigured: Boolean(process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || process.env.OPENROUTER_API_KEY),
+      aiVoiceApiKeyConfigured: Boolean(
+        process.env.OPENAI_API_KEY ||
+          process.env.GEMINI_API_KEY ||
+          process.env.OPENROUTER_API_KEY
+      ),
+      onboardingPrompt: VOICE_ONBOARDING_PROMPT,
+      voiceConfig,
+      catalog,
+      activeSession: activeSession
+        ? {
+            sessionId: activeSession.sessionId,
+            generationId: activeSession.generationId,
+            selectedVoice: activeSession.selectedVoice,
+            provider: activeSession.provider,
+            voiceId: activeSession.voiceId,
+            startedAt: activeSession.startedAt
+          }
+        : null,
       timestamp: new Date().toISOString()
     });
   });
 
-  // Text-To-Speech (Native Windows SAPI Synthesizer via safe EncodedCommand)
-  router.post('/voice/speak', async (req, res) => {
-    const { text, language = 'en' } = req.body;
-    if (!text || typeof text !== 'string') {
-      res.status(400).json({ success: false, error: 'Text is required for speech synthesis' });
-      return;
-    }
-
-    const cleanText = text.replace(/['"`;$|&><\\]/g, ' ').slice(0, 300);
-
-    if (process.platform === 'win32') {
-      try {
-        const psScript = `
-Add-Type -AssemblyName System.Speech
-$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-$synth.Rate = 0
-$synth.Volume = 90
-$synth.Speak('${cleanText}')
-$synth.Dispose()
-`;
-        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-        
-        // Execute speech asynchronously without blocking response
-        execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], (err) => {
-          if (err) console.warn('[Voice API] SAPI TTS playback error:', err.message);
-        });
-
-        res.json({
-          success: true,
-          message: 'Speech synthesis dispatched',
-          text: cleanText,
-          provider: 'windows_sapi'
-        });
-        return;
-      } catch (err: any) {
-        res.status(500).json({ success: false, error: err.message });
-        return;
-      }
-    }
+  // Get persisted user voice preference & catalog
+  router.get('/voice/config', (req, res) => {
+    const userId = resolveUserId(req);
+    const voiceConfig = state.voiceSessionManager.getConfig(userId);
+    const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
 
     res.json({
       success: true,
-      message: 'Speech synthesis requested on non-windows platform (fallback to web client TTS)',
-      text: cleanText,
-      provider: 'client_fallback'
+      voiceConfig,
+      catalog,
+      onboardingPrompt: VOICE_ONBOARDING_PROMPT
     });
   });
 
+  // Compute localized time-based greeting using client or persisted IANA timezone
+  router.get('/voice/greeting', (req, res) => {
+    const userId = resolveUserId(req);
+    const voiceConfig = state.voiceSessionManager.getConfig(userId);
+    const queryTz = typeof req.query?.timezone === 'string' ? req.query.timezone.trim() : undefined;
+    const { timezone, source } = resolveEffectiveTimezone({
+      timezoneMode: voiceConfig.timezoneMode,
+      manualTimezone: voiceConfig.manualTimezone,
+      detectedTimezone: voiceConfig.detectedTimezone,
+      browserTimezone: isValidIanaTimezone(queryTz) ? queryTz : undefined
+    });
+    const greeting = generateTimeBasedGreeting({ timeZone: timezone });
+
+    res.json({
+      success: true,
+      greeting,
+      timezoneSource: source,
+      greetingEnabled: voiceConfig.greetingEnabled,
+      autoGreetingEnabled: voiceConfig.autoGreetingEnabled,
+      voiceEnabled: voiceConfig.voiceEnabled && !voiceConfig.isMuted,
+      selectedVoice: voiceConfig.selectedVoice,
+      hasCompletedVoiceSetup: voiceConfig.hasCompletedVoiceSetup
+    });
+  });
+
+  // Update persisted user voice preference (cancels active audio if voice switched or muted)
+  router.put('/voice/config', validateBody(VoiceConfigUpdateSchema), (req, res) => {
+    const userId = resolveUserId(req);
+    const updated = state.voiceSessionManager.updateConfig(userId, req.body);
+    const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
+
+    state.logAudit('user', 'voice:config_update', userId, 'LOW', 'SUCCESS', {
+      selectedVoice: updated.selectedVoice,
+      voiceProvider: updated.voiceProvider,
+      isMuted: updated.isMuted
+    });
+
+    res.json({
+      success: true,
+      voiceConfig: updated,
+      catalog
+    });
+  });
+
+  // Explicit voice selection endpoint (Female or TRINEX)
+  router.post(
+    '/voice/select',
+    validateBody(
+      z.object({
+        userId: z.string().min(1).optional(),
+        voice: VoiceProfileIdSchema,
+        provider: VoiceProviderIdSchema.optional()
+      })
+    ),
+    (req, res) => {
+      const userId = resolveUserId(req);
+      const { voice, provider } = req.body;
+
+      state.voiceSessionManager.stopSession(userId, `switched_to_${voice}`);
+      const updated = state.voiceSessionManager.updateConfig(userId, {
+        selectedVoice: voice,
+        hasCompletedVoiceSetup: true,
+        voiceProvider: provider,
+        playbackStatus: 'idle'
+      });
+
+      state.logAudit('user', 'voice:select', voice, 'LOW', 'SUCCESS', {
+        userId,
+        voiceId: updated.voiceId,
+        provider: updated.voiceProvider
+      });
+
+      res.json({
+        success: true,
+        voiceConfig: updated,
+        catalog: state.voiceSessionManager.getEnvironmentVoiceCapability()
+      });
+    }
+  );
+
+  // Stop active backend TTS playback immediately
+  router.post('/voice/stop', validateBody(VoiceStopSchema), (req, res) => {
+    const userId = resolveUserId(req);
+    const result = state.voiceSessionManager.stopSession(
+      userId,
+      req.body.reason || 'stopped_via_api'
+    );
+    state.voiceSessionManager.updateConfig(userId, { playbackStatus: 'stopped' });
+
+    res.json({
+      success: true,
+      ...result
+    });
+  });
+
+  // Text-To-Speech (Single active session, strict voice isolation, cloud or SAPI fallback)
+  router.post('/voice/speak', validateBody(VoiceSpeakSchema), async (req, res) => {
+    const userId = resolveUserId(req);
+    const { text, language = 'en', voice, provider, sessionId } = req.body;
+
+    try {
+      const result = await state.voiceSessionManager.speak({
+        userId,
+        text,
+        language,
+        voice,
+        provider,
+        sessionId
+      });
+
+      res.json({
+        success: !result.cancelled,
+        ...result,
+        text
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
   // Audio stream transcription endpoint (accepts base64 audio payload)
-  router.post('/voice/transcribe-audio', async (req, res) => {
+  router.post('/voice/transcribe-audio', validateBody(VoiceTranscribeAudioSchema), async (req, res) => {
+    const requestAbort = new AbortController();
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        requestAbort.abort('client_disconnected');
+      }
+    });
+
     try {
       const { audioBase64, mimeType = 'audio/webm', promptHint } = req.body;
-
-      if (!audioBase64 || typeof audioBase64 !== 'string') {
-        res.status(400).json({ success: false, error: 'audioBase64 string is required' });
-        return;
-      }
 
       // 1. Check if OpenRouter API Key is configured (uses multimodal Google Gemini 2.5 Flash for Hindi/Hinglish/English)
       if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
         try {
-          const controller = new AbortController();
-          const timeout = setTimeout(() => controller.abort(), 12000);
+          const timeout = setTimeout(() => requestAbort.abort('timeout'), 12000);
+          const audioFormat = mimeType.includes('wav')
+            ? 'wav'
+            : mimeType.includes('mp3') || mimeType.includes('mpeg')
+            ? 'mp3'
+            : mimeType.includes('ogg')
+            ? 'ogg'
+            : 'webm';
 
           const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
             headers: {
-              'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`,
+              Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
               'Content-Type': 'application/json',
-              'HTTP-Referer': 'https://deskpilot.ai',
-              'X-Title': 'DeskPilot AI Voice Engine'
+              'HTTP-Referer': 'https://trinex.ai',
+              'X-Title': 'TRINEX AI Voice Engine'
             },
             body: JSON.stringify({
               model: 'google/gemini-2.5-flash',
@@ -103,16 +308,17 @@ $synth.Dispose()
                       text: 'Transcribe this voice audio recording accurately. The speaker is talking to their Windows AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, Chrome me YouTube on karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
                     },
                     {
-                      type: 'image_url',
-                      image_url: {
-                        url: `data:${mimeType};base64,${audioBase64}`
+                      type: 'input_audio',
+                      input_audio: {
+                        data: audioBase64,
+                        format: audioFormat
                       }
                     }
                   ]
                 }
               ]
             }),
-            signal: controller.signal
+            signal: requestAbort.signal
           });
           clearTimeout(timeout);
 
@@ -139,6 +345,9 @@ $synth.Dispose()
             console.warn('[Voice API] OpenRouter transcription notice:', openRouterRes.status, errData);
           }
         } catch (err: any) {
+          if (requestAbort.signal.aborted) {
+            return;
+          }
           console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
         }
       }
@@ -151,14 +360,18 @@ $synth.Dispose()
           const blob = new Blob([audioBuffer], { type: mimeType });
           formData.append('file', blob, 'recording.webm');
           formData.append('model', 'whisper-1');
-          formData.append('prompt', promptHint || 'DeskPilot automation: VS Code open karo, Notepad chalao, Inspect project');
+          formData.append(
+            'prompt',
+            promptHint || 'TRINEX automation: VS Code open karo, Notepad chalao, Inspect project'
+          );
 
           const whisperRes = await fetch('https://api.openai.com/v1/audio/transcriptions', {
             method: 'POST',
             headers: {
               Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
             },
-            body: formData
+            body: formData,
+            signal: requestAbort.signal
           });
 
           if (whisperRes.ok) {
@@ -177,6 +390,7 @@ $synth.Dispose()
             return;
           }
         } catch (err: any) {
+          if (requestAbort.signal.aborted) return;
           console.warn('[Voice API] OpenAI Whisper transcription error:', err.message);
         }
       }
@@ -204,7 +418,8 @@ $synth.Dispose()
                   ]
                 }
               ]
-            })
+            }),
+            signal: requestAbort.signal
           });
 
           if (geminiRes.ok) {
@@ -223,6 +438,7 @@ $synth.Dispose()
             return;
           }
         } catch (err: any) {
+          if (requestAbort.signal.aborted) return;
           console.warn('[Voice API] Gemini Audio transcription error:', err.message);
         }
       }
@@ -241,24 +457,22 @@ $synth.Dispose()
         return;
       }
 
-      // 5. If no audible speech detected
-      res.status(400).json({
+      // 5. Silent or unrecognized frame fallback (returns 200 without throwing client HTTP error)
+      res.json({
         success: false,
-        error: 'No audible speech was recognized. Please speak clearly into your microphone.'
+        rawTranscript: '',
+        message: 'No audible speech was recognized. Continuous listening remains active.'
       });
     } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      if (!res.headersSent) {
+        res.status(500).json({ success: false, error: err.message });
+      }
     }
   });
 
   // Intent Transcription & Normalization
-  router.post('/voice/transcribe', async (req, res) => {
+  router.post('/voice/transcribe', validateBody(VoiceTranscribeSchema), async (req, res) => {
     const { text } = req.body;
-    if (!text || typeof text !== 'string') {
-      res.status(400).json({ success: false, error: 'Transcript text is required' });
-      return;
-    }
-
     const language = LanguageDetector.detect(text);
     const normalized = LanguageDetector.normalizeIntent(text);
 
