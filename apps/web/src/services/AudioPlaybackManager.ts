@@ -92,18 +92,42 @@ function createTabId(): string {
 
 function defaultApiBase(): string {
   try {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const queryApi = params.get('api')?.trim();
+      if (queryApi && /^https?:\/\/.+/i.test(queryApi)) {
+        return queryApi.replace(/\/+$/, '');
+      }
+    }
+  } catch {}
+  try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const custom = window.localStorage.getItem('trinex_api_base')?.trim();
       if (custom) return custom.replace(/\/+$/, '');
     }
   } catch {}
+  try {
+    const envBase = (import.meta as any)?.env?.VITE_API_BASE?.trim();
+    if (envBase && /^https?:\/\/.+/i.test(envBase)) {
+      return envBase.replace(/\/+$/, '');
+    }
+  } catch {}
   if (
     typeof window !== 'undefined' &&
-    (window.location.protocol === 'file:' || window.location.port === '5173')
+    (window.location.protocol === 'file:' ||
+      window.location.port === '5173' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1')
   ) {
     return 'http://localhost:4000';
   }
   return '';
+}
+
+function isRemoteStaticHostWithoutApi(apiBase: string): boolean {
+  if (apiBase) return false;
+  if (typeof window === 'undefined') return false;
+  return /\.(netlify\.app|netlify\.live)$/i.test(window.location.hostname);
 }
 
 function createDefaultConfig(userId = 'default'): VoiceConfig {
@@ -418,27 +442,30 @@ export class AudioPlaybackManager {
       this.config = this.readLocalFallback(userId) || createDefaultConfig(userId);
     }
 
-    try {
-      const res = await this.adapter.fetchFn(
-        `${this.adapter.getApiBase()}/api/v1/voice/config?userId=${encodeURIComponent(userId)}`
-      );
-      if (res.ok) {
-        const data = await res.json();
-        if (data?.success && data.voiceConfig) {
-          this.config = data.voiceConfig;
-          if (data.catalog) this.catalog = data.catalog;
-          this.writeLocalFallback(this.config);
-          if (this.config.isMuted || this.config.voiceEnabled === false) {
-            this.playbackStatus = 'muted';
-          } else if (this.playbackStatus === 'muted') {
-            this.playbackStatus = this.isListening ? 'listening' : 'idle';
+    const apiBase = this.adapter.getApiBase();
+    if (!isRemoteStaticHostWithoutApi(apiBase)) {
+      try {
+        const res = await this.adapter.fetchFn(
+          `${apiBase}/api/v1/voice/config?userId=${encodeURIComponent(userId)}`
+        );
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.success && data.voiceConfig) {
+            this.config = data.voiceConfig;
+            if (data.catalog) this.catalog = data.catalog;
+            this.writeLocalFallback(this.config);
+            if (this.config.isMuted || this.config.voiceEnabled === false) {
+              this.playbackStatus = 'muted';
+            } else if (this.playbackStatus === 'muted') {
+              this.playbackStatus = this.isListening ? 'listening' : 'idle';
+            }
+            this.notify();
+            return this.config;
           }
-          this.notify();
-          return this.config;
         }
+      } catch (err: any) {
+        this.lastError = err?.message || 'Failed to load remote voice config';
       }
-    } catch (err: any) {
-      this.lastError = err?.message || 'Failed to load remote voice config';
     }
 
     const fallback = this.readLocalFallback(userId);

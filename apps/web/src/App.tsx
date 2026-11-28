@@ -27,24 +27,69 @@ import {
 
 export function resolveApiBase(): string {
   try {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const queryApi = params.get('api')?.trim();
+      if (queryApi && /^https?:\/\/.+/i.test(queryApi)) {
+        const normalized = queryApi.replace(/\/+$/, '');
+        try {
+          window.localStorage?.setItem('trinex_api_base', normalized);
+        } catch {}
+        return normalized;
+      }
+    }
+  } catch {}
+  try {
     if (typeof window !== 'undefined' && window.localStorage) {
       const custom = window.localStorage.getItem('trinex_api_base')?.trim();
       if (custom) return custom.replace(/\/+$/, '');
     }
   } catch {}
+  try {
+    const envBase = (import.meta as any)?.env?.VITE_API_BASE?.trim();
+    if (envBase && /^https?:\/\/.+/i.test(envBase)) {
+      return envBase.replace(/\/+$/, '');
+    }
+  } catch {}
   if (
     typeof window !== 'undefined' &&
-    (window.location.protocol === 'file:' || window.location.port === '5173')
+    (window.location.protocol === 'file:' ||
+      window.location.port === '5173' ||
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1')
   ) {
     return 'http://localhost:4000';
   }
   return '';
 }
 
+export function isRemoteStaticHostWithoutBackend(): boolean {
+  if (resolveApiBase()) return false;
+  if (typeof window === 'undefined') return false;
+  return /\.(netlify\.app|netlify\.live)$/i.test(window.location.hostname);
+}
+
+export function notifyApiBaseChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('trinex:api-base-changed'));
+  }
+}
+
 export const API_BASE = resolveApiBase();
 
 export const apiFetch = (url: string, init?: RequestInit) => {
   const base = resolveApiBase();
+  if (!base && isRemoteStaticHostWithoutBackend() && url.startsWith('/')) {
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Backend API URL is not configured. Open Settings -> TRINEX API Server.'
+        }),
+        { status: 503, headers: { 'Content-Type': 'application/json' } }
+      )
+    );
+  }
   const target = url.startsWith('/') ? `${base}${url}` : url;
   return fetch(target, init);
 };
@@ -63,8 +108,21 @@ export const App: React.FC = () => {
   const [isEmergencyStopActive, setIsEmergencyStopActive] = useState(false);
   const [emergencyStopReason, setEmergencyStopReason] = useState<string | null>(null);
   const [preAuthorizedScopes, setPreAuthorizedScopes] = useState<string[]>([]);
+  const [apiBase, setApiBase] = useState<string>(() => resolveApiBase());
   const selectedMissionIdRef = useRef<string | null>(null);
   selectedMissionIdRef.current = selectedMission?.id || null;
+
+  useEffect(() => {
+    const syncApiBase = () => {
+      setApiBase(resolveApiBase());
+    };
+    window.addEventListener('trinex:api-base-changed', syncApiBase);
+    window.addEventListener('storage', syncApiBase);
+    return () => {
+      window.removeEventListener('trinex:api-base-changed', syncApiBase);
+      window.removeEventListener('storage', syncApiBase);
+    };
+  }, []);
 
   const fetchMissions = useCallback(async () => {
     try {
@@ -177,8 +235,14 @@ export const App: React.FC = () => {
       if (disposed) return;
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // Connect directly to backend on port 4000 in dev mode or Electron file protocol
-        const base = resolveApiBase();
+        // Connect directly to backend on port 4000 in dev mode, Electron file protocol, or configured remote endpoint
+        const base = apiBase || resolveApiBase();
+        if (!base && isRemoteStaticHostWithoutBackend()) {
+          console.info(
+            '[WebSocket] Hosted UI mode: configure Backend API Base URL in Settings (or open with ?api=https://your-backend) to connect live WebSocket.'
+          );
+          return;
+        }
         const wsUrl = base
           ? `${base.replace(/^http/, 'ws')}/ws`
           : `${protocol}//${window.location.host}/ws`;
@@ -219,7 +283,7 @@ export const App: React.FC = () => {
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
       ws?.close();
     };
-  }, []);
+  }, [apiBase]);
 
   // 2. Fetch Initial Data
   useEffect(() => {
@@ -238,7 +302,7 @@ export const App: React.FC = () => {
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
+  }, [apiBase, fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
 
   // 3. User Actions Handlers
   const handleSubmitPrompt = async (prompt: string) => {
@@ -513,7 +577,7 @@ export const App: React.FC = () => {
         await handleAddMemory('user_instruction', 'voice_note', content);
       }
     },
-    API_BASE
+    apiBase
   );
 
   return (

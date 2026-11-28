@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { VoiceProfileId, VoiceProviderId } from '@deskpilot/shared-types';
 import { detectBrowserTimezone, isValidIanaTimezone } from '@deskpilot/voice-engine';
-import { resolveApiBase, apiFetch } from '../App';
+import { resolveApiBase, apiFetch, notifyApiBaseChanged } from '../App';
 import {
   audioPlaybackManager,
   AudioPlaybackSnapshot
@@ -34,13 +34,17 @@ const COMMON_TIMEZONES = [
 ];
 
 export const Settings: React.FC = () => {
-  const getDefaultApiHost = () =>
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'file:' || window.location.port === '5173')
-      ? 'http://localhost:4000'
-      : typeof window !== 'undefined'
-      ? window.location.origin
-      : 'http://localhost:4000';
+  const getDefaultApiHost = () => {
+    if (typeof window === 'undefined') return 'http://localhost:4000';
+    if (
+      window.location.protocol === 'file:' ||
+      window.location.port === '5173' ||
+      /\.(netlify\.app|netlify\.live)$/i.test(window.location.hostname)
+    ) {
+      return 'http://localhost:4000';
+    }
+    return window.location.origin;
+  };
 
   const [apiHost, setApiHost] = useState(resolveApiBase() || getDefaultApiHost());
   const defaultWsUrl = apiHost.startsWith('http')
@@ -132,6 +136,7 @@ export const Settings: React.FC = () => {
         } else {
           window.localStorage.setItem('trinex_api_base', normalizedHost);
         }
+        notifyApiBaseChanged();
       }
     } catch {}
 
