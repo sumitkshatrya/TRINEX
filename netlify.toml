@@ -1,0 +1,11 @@
+"$schema" = "https://open-api.netlify.com/netlify.schema.json"
+
+[build]
+  command = "npm --workspace=@deskpilot/shared-types --workspace=@deskpilot/voice-engine run build && npm --workspace=@deskpilot/web run build"
+  publish = "apps/web/dist"
+  environment = { NODE_VERSION = "22", ELECTRON_SKIP_BINARY_DOWNLOAD = "1" }
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200

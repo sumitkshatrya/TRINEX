@@ -3,6 +3,9 @@ node_modules/
 .pnp
 .pnp.js
 
+# Netlify local state
+.netlify/
+
 # Build outputs
 dist/
 build/
