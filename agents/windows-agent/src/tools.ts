@@ -132,11 +132,15 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     return knownWebServices[clean];
   }
 
-  // 4. Common system applications (instant resolution)
+  // 4. Common system & Microsoft Office applications (instant resolution)
   const commonMap: Record<string, string> = {
     notepad: 'C:\\Windows\\System32\\notepad.exe',
     calc: 'C:\\Windows\\System32\\calc.exe',
     calculator: 'C:\\Windows\\System32\\calc.exe',
+    paint: 'C:\\Windows\\System32\\mspaint.exe',
+    mspaint: 'C:\\Windows\\System32\\mspaint.exe',
+    'task manager': 'C:\\Windows\\System32\\Taskmgr.exe',
+    taskmgr: 'C:\\Windows\\System32\\Taskmgr.exe',
     chrome: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     'google chrome': 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
     edge: 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
@@ -159,6 +163,53 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     ];
     for (const c of chromeCandidates) {
       if (c && fs.existsSync(c)) return c;
+    }
+  }
+
+  // Microsoft Office suite resolution (MS Word, Excel, PowerPoint, Outlook, OneNote)
+  const officeExeMap: Record<string, string> = {
+    'ms word': 'WINWORD.EXE',
+    'microsoft word': 'WINWORD.EXE',
+    word: 'WINWORD.EXE',
+    winword: 'WINWORD.EXE',
+    'ms excel': 'EXCEL.EXE',
+    'microsoft excel': 'EXCEL.EXE',
+    excel: 'EXCEL.EXE',
+    'ms powerpoint': 'POWERPNT.EXE',
+    'microsoft powerpoint': 'POWERPNT.EXE',
+    powerpoint: 'POWERPNT.EXE',
+    powerpnt: 'POWERPNT.EXE',
+    ppt: 'POWERPNT.EXE',
+    'ms outlook': 'OUTLOOK.EXE',
+    'microsoft outlook': 'OUTLOOK.EXE',
+    outlook: 'OUTLOOK.EXE',
+    'ms onenote': 'ONENOTE.EXE',
+    'microsoft onenote': 'ONENOTE.EXE',
+    onenote: 'ONENOTE.EXE'
+  };
+  const officeExe = officeExeMap[clean];
+  if (officeExe) {
+    const officeFolders = [
+      'Microsoft Office\\root\\Office16',
+      'Microsoft Office\\Office16',
+      'Microsoft Office\\Office15',
+      'Microsoft Office\\Office14'
+    ];
+    const programRoots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], 'C:\\Program Files', 'C:\\Program Files (x86)'].filter(Boolean) as string[];
+    for (const root of programRoots) {
+      for (const folder of officeFolders) {
+        const candidatePath = path.join(root, folder, officeExe);
+        if (fs.existsSync(candidatePath)) return candidatePath;
+      }
+    }
+  }
+  if (clean === 'wordpad') {
+    const wordpadCandidates = [
+      'C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe',
+      'C:\\Program Files (x86)\\Windows NT\\Accessories\\wordpad.exe'
+    ];
+    for (const wp of wordpadCandidates) {
+      if (fs.existsSync(wp)) return wp;
     }
   }
 

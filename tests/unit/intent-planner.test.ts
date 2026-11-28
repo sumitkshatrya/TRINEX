@@ -188,4 +188,14 @@ describe('Language Engine & Mission Planner Tests', () => {
     assert.strictEqual(amazonFlipkart.steps[0]?.parameters.appNameOrPath, 'https://www.amazon.in');
     assert.strictEqual(amazonFlipkart.steps[1]?.parameters.appNameOrPath, 'https://www.flipkart.com');
   });
+
+  test('should plan launch for "ms word" and "open ms word"', async () => {
+    const bareWord = await planner.plan('ms word');
+    assert.strictEqual(bareWord.steps[1]?.toolId, 'windows.launch_app');
+    assert.strictEqual(bareWord.steps[1]?.parameters.appNameOrPath, 'ms word');
+
+    const openWord = await planner.plan('open ms word');
+    assert.strictEqual(openWord.steps[1]?.toolId, 'windows.launch_app');
+    assert.ok(String(openWord.steps[1]?.parameters.appNameOrPath).toLowerCase().includes('word'));
+  });
 });

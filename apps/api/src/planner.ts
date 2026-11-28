@@ -643,8 +643,19 @@ export class MissionPlanner {
       });
     }
 
-    // Case C: Launch / Open an Application (e.g. "VS Code open karo", "Notepad chalao", "Launch Visual Studio Code")
-    if (normalized.normalizedAction === 'launch' || lower.includes('open') || lower.includes('launch') || lower.includes('kholo') || lower.includes('chalao') || lower.includes('on karo')) {
+    // Case C: Launch / Open an Application (e.g. "VS Code open karo", "Notepad chalao", "Launch Visual Studio Code", or direct "ms word")
+    const bareKnownDesktopApp = /^(?:ms\s+word|microsoft\s+word|winword|ms\s+excel|microsoft\s+excel|excel|ms\s+powerpoint|microsoft\s+powerpoint|powerpoint|outlook|onenote|wordpad|notepad|calculator|calc|chrome|google\s+chrome|edge|vs\s*code|vscode|visual\s+studio\s+code|paint|mspaint|task\s+manager)$/i.test(
+      lower.trim()
+    );
+    if (
+      normalized.normalizedAction === 'launch' ||
+      bareKnownDesktopApp ||
+      lower.includes('open') ||
+      lower.includes('launch') ||
+      lower.includes('kholo') ||
+      lower.includes('chalao') ||
+      lower.includes('on karo')
+    ) {
       const strippedTarget = raw
         .replace(/\b(please|pls|just|open|launch|start|run|kholo|khol|chalao|on karo|karo|do)\b/gi, ' ')
         .replace(/\s+/g, ' ')
