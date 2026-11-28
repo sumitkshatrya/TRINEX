@@ -15,13 +15,15 @@ COPY package.json package-lock.json ./
 COPY packages/ ./packages/
 COPY agents/ ./agents/
 COPY apps/ ./apps/
+COPY tests/package.json ./tests/package.json
 COPY tsconfig.base.json ./
 
-# Install all dependencies across monorepo workspaces
+# Install all dependencies across monorepo workspaces (skip Electron desktop binary in API image)
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
 RUN npm ci
 
-# Compile all TypeScript workspaces
-RUN npm run build
+# Compile packages, agents, and API server workspaces
+RUN npm run build:packages && npm run build:agents && npm --workspace=@deskpilot/api run build
 
 # STAGE 2: Production API Runner
 FROM node:22-alpine AS runner
@@ -33,7 +35,7 @@ ENV PORT=4000
 ENV HOST=0.0.0.0
 
 # Install curl for healthcheck probe
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl && mkdir -p /app/apps/api/data && chown -R node:node /app
 
 # Security: Run as unprivileged user
 USER node
@@ -52,6 +54,6 @@ EXPOSE 4000
 
 # Docker healthcheck querying the low-overhead liveness probe
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:4000/api/v1/health/liveness || exit 1
+  CMD sh -c "curl -f http://localhost:${PORT:-4000}/api/v1/health/liveness || exit 1"
 
 CMD ["node", "apps/api/dist/index.js"]

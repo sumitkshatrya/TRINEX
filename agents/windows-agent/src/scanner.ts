@@ -75,6 +75,7 @@ export class WindowsAppScanner {
   }
 
   private async scanRegistry(appMap: Map<string, DiscoveredApp>): Promise<void> {
+    if (process.platform !== 'win32') return;
     try {
       const psCommand = `
         $paths = @(
@@ -128,6 +129,7 @@ export class WindowsAppScanner {
   }
 
   private async scanPathCommands(appMap: Map<string, DiscoveredApp>): Promise<void> {
+    if (process.platform !== 'win32') return;
     const knownCommands = [
       { name: 'Visual Studio Code', alias: ['code', 'vscode', 'vs code'], cmd: 'code.cmd' },
       { name: 'Git', alias: ['git'], cmd: 'git.exe' },
