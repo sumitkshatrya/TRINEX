@@ -46,7 +46,9 @@ export function resolveApiBase(): string {
     }
   } catch {}
   try {
-    const envBase = (import.meta as any)?.env?.VITE_API_BASE?.trim();
+    const rawEnvBase =
+      import.meta.env && import.meta.env.VITE_API_BASE ? import.meta.env.VITE_API_BASE : '';
+    const envBase = String(rawEnvBase).trim();
     if (envBase && /^https?:\/\/.+/i.test(envBase)) {
       return envBase.replace(/\/+$/, '');
     }
