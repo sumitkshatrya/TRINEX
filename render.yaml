@@ -20,8 +20,8 @@ services:
       - key: LOCAL_AGENT_AUTH_TOKEN
         generateValue: true
       - key: OPENROUTER_API_KEY
-        sync: false
+        value: ""
       - key: OPENAI_API_KEY
-        sync: false
+        value: ""
       - key: ELEVENLABS_API_KEY
-        sync: false
+        value: ""
