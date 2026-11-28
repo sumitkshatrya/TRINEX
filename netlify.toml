@@ -3,7 +3,7 @@
 [build]
   command = "npm --workspace=@deskpilot/shared-types --workspace=@deskpilot/voice-engine run build && npm --workspace=@deskpilot/web run build"
   publish = "apps/web/dist"
-  environment = { NODE_VERSION = "22", ELECTRON_SKIP_BINARY_DOWNLOAD = "1" }
+  environment = { NODE_VERSION = "22", ELECTRON_SKIP_BINARY_DOWNLOAD = "1", VITE_API_BASE = "https://trinex-ayt9.onrender.com" }
 
 [[redirects]]
   from = "/*"
