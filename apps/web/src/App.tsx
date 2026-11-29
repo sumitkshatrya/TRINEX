@@ -111,8 +111,29 @@ export const App: React.FC = () => {
   const [emergencyStopReason, setEmergencyStopReason] = useState<string | null>(null);
   const [preAuthorizedScopes, setPreAuthorizedScopes] = useState<string[]>([]);
   const [apiBase, setApiBase] = useState<string>(() => resolveApiBase());
+  const [backendStatus, setBackendStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
+  const [executionMode, setExecutionMode] = useState<'local_desktop' | 'cloud_global'>('local_desktop');
+  const [pendingClientUrls, setPendingClientUrls] = useState<string[]>([]);
   const selectedMissionIdRef = useRef<string | null>(null);
   selectedMissionIdRef.current = selectedMission?.id || null;
+  const activeSessionMissionIdsRef = useRef<Set<string>>(new Set());
+  const handledClientActionKeysRef = useRef<Set<string>>(new Set());
+
+  const executeClientAction = useCallback((action: { type?: string; url?: string } | undefined, dedupKey: string) => {
+    if (!action || action.type !== 'open_url' || !action.url) return;
+    if (!/^https?:\/\//i.test(action.url)) return;
+    if (handledClientActionKeysRef.current.has(dedupKey)) return;
+    handledClientActionKeysRef.current.add(dedupKey);
+
+    try {
+      const opened = window.open(action.url, '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+      }
+    } catch {
+      setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+    }
+  }, []);
 
   useEffect(() => {
     const syncApiBase = () => {
@@ -132,6 +153,16 @@ export const App: React.FC = () => {
       const data = await res.json();
       if (data.success) {
         setMissions(data.missions);
+        for (const m of data.missions as Mission[]) {
+          if (!activeSessionMissionIdsRef.current.has(m.id)) continue;
+          for (const step of m.steps || []) {
+            const out: any = step.result?.output;
+            const action = out?.clientAction || out?.data?.clientAction;
+            if (action?.type === 'open_url' && action?.url) {
+              executeClientAction(action, `${m.id}:${step.id}`);
+            }
+          }
+        }
         const currentId = selectedMissionIdRef.current;
         if (currentId) {
           const updated = data.missions.find((m: Mission) => m.id === currentId);
@@ -139,7 +170,7 @@ export const App: React.FC = () => {
         }
       }
     } catch {}
-  }, []);
+  }, [executeClientAction]);
 
   const fetchResources = useCallback(async () => {
     try {
@@ -208,6 +239,9 @@ export const App: React.FC = () => {
         void fetchAuditLogs();
       } else if (msg.event === 'voice.config_updated' && msg.payload?.voiceConfig) {
         audioPlaybackManager.handleRemoteConfigUpdate(msg.payload.voiceConfig);
+      } else if (msg.event === 'client.action' && msg.payload?.clientAction) {
+        const key = `${msg.payload.missionId || 'ws'}:${msg.payload.stepId || 'step'}`;
+        executeClientAction(msg.payload.clientAction, key);
       } else if (msg.event === 'voice.playback_stopped') {
         const reason = msg.payload?.reason;
         const prevSessionId = msg.payload?.previousSessionId;
@@ -221,7 +255,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [fetchAuditLogs, fetchMissions]
+    [executeClientAction, fetchAuditLogs, fetchMissions]
   );
 
   const handleWsMessageRef = useRef(handleWsMessage);
@@ -287,21 +321,52 @@ export const App: React.FC = () => {
     };
   }, [apiBase]);
 
-  // 2. Fetch Initial Data
+  // 2. Fetch Initial Data + Health Probe (handles Render cold-start wakeups gracefully)
   useEffect(() => {
-    void fetchMissions();
-    void fetchApps();
-    void fetchProcesses();
-    void fetchPermissions();
-    void fetchMemories();
-    void fetchAuditLogs();
-    void fetchResources();
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const loadAllData = async () => {
+      try {
+        const res = await apiFetch('/api/v1/health');
+        if (!cancelled && res.ok) {
+          const health = await res.json();
+          setBackendStatus('online');
+          setExecutionMode(
+            health.executionMode === 'cloud_global' || health.platform !== 'win32'
+              ? 'cloud_global'
+              : 'local_desktop'
+          );
+          void audioPlaybackManager.loadConfig();
+          void fetchMissions();
+          void fetchApps();
+          void fetchProcesses();
+          void fetchPermissions();
+          void fetchMemories();
+          void fetchAuditLogs();
+          void fetchResources();
+          return;
+        }
+      } catch {}
+
+      if (!cancelled) {
+        setBackendStatus((prev) => (prev === 'online' ? 'offline' : 'connecting'));
+        retryTimer = setTimeout(() => {
+          void loadAllData();
+        }, 4000);
+      }
+    };
+
+    setBackendStatus('connecting');
+    void loadAllData();
 
     const handleBeforeUnload = () => {
       audioPlaybackManager.dispose();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, [apiBase, fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
@@ -317,9 +382,15 @@ export const App: React.FC = () => {
       });
       const data = await res.json();
       if (res.ok && data.success) {
+        if (data.mission?.id) {
+          activeSessionMissionIdsRef.current.add(data.mission.id);
+        }
         setSelectedMission(data.mission);
         setCurrentSection('mission_control');
         fetchMissions();
+        // Poll briefly in case WebSocket is still reconnecting on cloud cold-start
+        setTimeout(() => void fetchMissions(), 800);
+        setTimeout(() => void fetchMissions(), 2200);
       } else {
         setOrbState('failed');
       }
@@ -330,6 +401,9 @@ export const App: React.FC = () => {
   };
 
   const handleDirectLaunchApp = async (appName: string) => {
+    if (/^https?:\/\//i.test(appName.trim()) && executionMode === 'cloud_global') {
+      executeClientAction({ type: 'open_url', url: appName.trim() }, `direct_${Date.now()}`);
+    }
     setOrbState('executing');
     try {
       const res = await apiFetch('/api/v1/apps/launch', {
@@ -339,6 +413,10 @@ export const App: React.FC = () => {
       });
       const data = await res.json();
       if (data.success) {
+        const action = data.output?.clientAction || data.output?.data?.clientAction;
+        if (action) {
+          executeClientAction(action, `launch_${Date.now()}`);
+        }
         setOrbState('completed');
         fetchProcesses();
         fetchAuditLogs();
@@ -454,6 +532,7 @@ export const App: React.FC = () => {
   };
 
   const handleRunMission = async (id: string) => {
+    activeSessionMissionIdsRef.current.add(id);
     try {
       const res = await apiFetch(`/api/v1/missions/${id}/run`, { method: 'POST' });
       const data = await res.json();
@@ -625,7 +704,37 @@ export const App: React.FC = () => {
           onEmergencyStopToggle={handleEmergencyStopToggle}
           onOpenMobileMenu={() => setIsMobileMenuOpen(true)}
           voiceAgent={voiceAgent}
+          executionMode={executionMode}
+          backendStatus={backendStatus}
         />
+
+        {pendingClientUrls.length > 0 && (
+          <div className="px-4 py-2 bg-cyan-950/70 border-b border-cyan-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-100 shrink-0">
+            <span>Browser blocked popup tab. Click to open requested site:</span>
+            <div className="flex flex-wrap items-center gap-2">
+              {pendingClientUrls.map((url) => (
+                <button
+                  key={url}
+                  type="button"
+                  onClick={() => {
+                    window.open(url, '_blank', 'noopener,noreferrer');
+                    setPendingClientUrls((prev) => prev.filter((u) => u !== url));
+                  }}
+                  className="px-2.5 py-1 rounded bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 font-mono text-[11px]"
+                >
+                  Open {url.replace(/^https?:\/\//i, '')}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setPendingClientUrls([])}
+                className="px-2 py-1 text-gray-400 hover:text-white text-[11px]"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
 
         <main className="flex-1 min-w-0 min-h-0 flex overflow-hidden">
           {currentSection === 'command_center' && (
@@ -663,6 +772,7 @@ export const App: React.FC = () => {
               contextNodes={contextNodes}
               onRefreshApps={fetchApps}
               onLaunchApp={handleDirectLaunchApp}
+              executionMode={executionMode}
             />
           )}
 

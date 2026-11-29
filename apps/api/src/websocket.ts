@@ -13,6 +13,16 @@ export class WebSocketManager {
     this.state.missionEngine.onEvent((event, mission, step) => {
       this.broadcast(event, { mission, step });
 
+      const clientAction =
+        step?.result?.output?.clientAction || step?.result?.output?.data?.clientAction;
+      if (event === 'mission.step_completed' && clientAction?.type === 'open_url' && clientAction.url) {
+        this.broadcast('client.action', {
+          missionId: mission?.id,
+          stepId: step?.id,
+          clientAction
+        });
+      }
+
       // Update Orb state based on mission status
       let orbState = 'idle';
       switch (mission?.status) {

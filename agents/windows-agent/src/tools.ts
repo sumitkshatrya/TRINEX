@@ -132,6 +132,42 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     return knownWebServices[clean];
   }
 
+  // 3.5 Cloud/Global Web Equivalents when running on non-Windows server (e.g. Render Linux)
+  if (process.platform !== 'win32') {
+    const cloudEquivalents: Record<string, string> = {
+      code: 'https://vscode.dev',
+      vscode: 'https://vscode.dev',
+      'vs code': 'https://vscode.dev',
+      'visual studio code': 'https://vscode.dev',
+      'ms word': 'https://www.office.com/launch/word',
+      'microsoft word': 'https://www.office.com/launch/word',
+      word: 'https://www.office.com/launch/word',
+      winword: 'https://www.office.com/launch/word',
+      'ms excel': 'https://www.office.com/launch/excel',
+      'microsoft excel': 'https://www.office.com/launch/excel',
+      excel: 'https://www.office.com/launch/excel',
+      'ms powerpoint': 'https://www.office.com/launch/powerpoint',
+      'microsoft powerpoint': 'https://www.office.com/launch/powerpoint',
+      powerpoint: 'https://www.office.com/launch/powerpoint',
+      ppt: 'https://www.office.com/launch/powerpoint',
+      'ms outlook': 'https://outlook.live.com',
+      'microsoft outlook': 'https://outlook.live.com',
+      outlook: 'https://outlook.live.com',
+      'ms onenote': 'https://www.onenote.com',
+      'microsoft onenote': 'https://www.onenote.com',
+      onenote: 'https://www.onenote.com',
+      calc: 'https://www.google.com/search?q=calculator',
+      calculator: 'https://www.google.com/search?q=calculator',
+      chrome: 'https://www.google.com',
+      'google chrome': 'https://www.google.com',
+      edge: 'https://www.bing.com',
+      msedge: 'https://www.bing.com'
+    };
+    if (cloudEquivalents[clean]) {
+      return cloudEquivalents[clean];
+    }
+  }
+
   // 4. Common system & Microsoft Office applications (instant resolution)
   const commonMap: Record<string, string> = {
     notepad: 'C:\\Windows\\System32\\notepad.exe',
@@ -223,13 +259,15 @@ async function resolveApplicationOrPath(query: string, scanner: WindowsAppScanne
     if (fs.existsSync(progCode)) return progCode;
   }
 
-  // 6. PATH lookup with where.exe (argument array prevents shell injection)
-  for (const candidate of [`${clean}.exe`, clean]) {
-    try {
-      const { stdout } = await execFileAsync('where.exe', [candidate]);
-      const line = stdout.split(/\r?\n/)[0]?.trim();
-      if (line && fs.existsSync(line)) return line;
-    } catch {}
+  // 6. PATH lookup with where.exe on Windows (argument array prevents shell injection)
+  if (process.platform === 'win32') {
+    for (const candidate of [`${clean}.exe`, clean]) {
+      try {
+        const { stdout } = await execFileAsync('where.exe', [candidate]);
+        const line = stdout.split(/\r?\n/)[0]?.trim();
+        if (line && fs.existsSync(line)) return line;
+      } catch {}
+    }
   }
 
   // 7. Scanner lookup in installed Windows applications
@@ -337,8 +375,20 @@ export function registerWindowsAgentTools(
         args = [resolveWorkspaceRoot()];
       }
 
+      // On non-Windows Cloud server, "open X in Chrome" should launch the target URL directly
+      const isBrowserWithUrl =
+        process.platform !== 'win32' &&
+        (query.toLowerCase() === 'chrome' ||
+          query.toLowerCase() === 'google chrome' ||
+          query.toLowerCase() === 'edge' ||
+          query.toLowerCase() === 'msedge') &&
+        typeof args[0] === 'string' &&
+        /^https?:\/\//i.test(args[0]);
+
       // Resolve application, website, or path dynamically
-      const targetPath = await resolveApplicationOrPath(query, scanner);
+      const targetPath = isBrowserWithUrl
+        ? String(args[0])
+        : await resolveApplicationOrPath(query, scanner);
 
       const launchResult = await launcher.launch(targetPath, args);
       if (!launchResult.success) {
@@ -349,7 +399,13 @@ export function registerWindowsAgentTools(
         output: {
           message: `Successfully launched ${launchResult.processName}`,
           pid: launchResult.pid,
-          executablePath: launchResult.executablePath
+          executablePath: launchResult.executablePath,
+          ...(launchResult.clientAction
+            ? {
+                clientAction: launchResult.clientAction,
+                openUrl: launchResult.clientAction.url
+              }
+            : {})
         },
         evidence: launchResult.evidence,
         verified: launchResult.verified
@@ -470,6 +526,42 @@ export function registerWindowsAgentTools(
       }
 
       const inVsCode = Boolean(params.inVsCode);
+
+      if (process.platform !== 'win32') {
+        if (inVsCode) {
+          return {
+            output: {
+              message: `Opening VS Code Web for workspace '${targetPath}'`,
+              folderPath: targetPath,
+              target: 'vscode_web',
+              clientAction: { type: 'open_url', url: 'https://vscode.dev' },
+              openUrl: 'https://vscode.dev'
+            },
+            evidence: {
+              folderPath: targetPath,
+              openedAt: new Date().toISOString(),
+              mode: 'cloud_client_redirect'
+            },
+            verified: true
+          };
+        }
+
+        const entries = fs.readdirSync(targetPath).slice(0, 40);
+        return {
+          output: {
+            message: `Listed workspace directory '${targetPath}' in Cloud mode (${entries.length} entries)`,
+            folderPath: targetPath,
+            target: 'cloud_directory_listing',
+            entries
+          },
+          evidence: {
+            folderPath: targetPath,
+            openedAt: new Date().toISOString(),
+            mode: 'cloud_workspace'
+          },
+          verified: true
+        };
+      }
 
       if (inVsCode) {
         const vscodePath = await resolveApplicationOrPath('code', scanner);

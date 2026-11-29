@@ -35,19 +35,27 @@ export class BrowserController {
   }
 
   private resolveChromeExecutable(): string {
-    const candidates = [
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-      path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
-    ];
+    const candidates =
+      process.platform === 'win32'
+        ? [
+            'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+            'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+            path.join(process.env.LOCALAPPDATA || '', 'Google\\Chrome\\Application\\chrome.exe'),
+            'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+            'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'
+          ]
+        : [
+            '/usr/bin/google-chrome',
+            '/usr/bin/chromium',
+            '/usr/bin/chromium-browser',
+            '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+          ];
 
     for (const p of candidates) {
-      if (fs.existsSync(p)) return p;
+      if (p && fs.existsSync(p)) return p;
     }
 
-    return 'chrome.exe';
+    return process.platform === 'win32' ? 'chrome.exe' : 'google-chrome';
   }
 
   public async isCdpAvailable(): Promise<boolean> {
@@ -179,6 +187,20 @@ export class BrowserController {
 
   public async navigate(url: string): Promise<WebActionResult> {
     const safeUrl = this.resolveSafeWebUrl(url);
+    if (process.platform !== 'win32' && !(await this.isCdpAvailable())) {
+      return {
+        success: true,
+        action: 'navigate',
+        url: safeUrl,
+        data: {
+          navigated: true,
+          mode: 'cloud_client_redirect',
+          clientAction: { type: 'open_url', url: safeUrl }
+        },
+        timestamp: new Date().toISOString()
+      };
+    }
+
     const launchedFresh = await this.ensureBrowserOpen(safeUrl);
     if (launchedFresh) {
       return {

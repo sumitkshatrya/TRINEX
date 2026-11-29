@@ -863,4 +863,53 @@ describe('BackendVoiceSessionManager Multi-User Isolation, SAPI Lock & Persisten
     manager.dispose();
     rejectManager.dispose();
   });
+
+  test('22: Comma-separated neural TRINEX_VOICE_ID priority list & gender safety', async () => {
+    const voices = [
+      { name: 'Microsoft David Desktop', lang: 'en-US' },
+      { name: 'Microsoft Zira Desktop', lang: 'en-US' },
+      { name: 'Google UK English Male', lang: 'en-GB' },
+      { name: 'Microsoft Aria Online (Natural) - English (United States)', lang: 'en-US' }
+    ];
+
+    // Skips missing Andrew Online, skips Aria (female) even if accidentally listed, picks Google UK English Male
+    const pickedMale = selectBestWebSpeechVoice(
+      voices,
+      'trinex',
+      'Microsoft Andrew Online (Natural),Microsoft Aria Online (Natural),Google UK English Male'
+    );
+    assert.strictEqual(pickedMale?.name, 'Google UK English Male');
+
+    const pickedFemale = selectBestWebSpeechVoice(
+      voices,
+      'female',
+      'Google UK English Male,Microsoft Aria Online (Natural)'
+    );
+    assert.strictEqual(
+      pickedFemale?.name,
+      'Microsoft Aria Online (Natural) - English (United States)'
+    );
+
+    const prevTrinexEnv = process.env.TRINEX_VOICE_ID;
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trinex-custom-voice-'));
+    try {
+      process.env.TRINEX_VOICE_ID = 'Microsoft Andrew Online (Natural),Google UK English Male';
+      const persistence = new PersistenceManager(tmpDir);
+      const sessionMgr = new BackendVoiceSessionManager(persistence);
+      const cfg = sessionMgr.updateConfig('neural_user', {
+        selectedVoice: 'trinex',
+        hasCompletedVoiceSetup: true
+      });
+      assert.strictEqual(cfg.trinexCustomVoiceConfigured, true);
+      assert.ok(cfg.trinexVoiceId.includes('Microsoft Andrew Online (Natural)'));
+      await persistence.close();
+    } finally {
+      if (prevTrinexEnv === undefined) {
+        delete process.env.TRINEX_VOICE_ID;
+      } else {
+        process.env.TRINEX_VOICE_ID = prevTrinexEnv;
+      }
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

@@ -11,6 +11,8 @@ interface TopHeaderProps {
   onOpenMobileMenu?: () => void;
   voiceAgent?: GlobalVoiceAgentState;
   onQuickRun?: (cmd: string) => void;
+  executionMode?: 'local_desktop' | 'cloud_global';
+  backendStatus?: 'connecting' | 'online' | 'offline';
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
@@ -18,7 +20,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   isEmergencyStopActive,
   onEmergencyStopToggle,
   onOpenMobileMenu,
-  voiceAgent
+  voiceAgent,
+  executionMode = 'local_desktop',
+  backendStatus = 'online'
 }) => {
   const voiceSnap = voiceAgent?.voiceSnapshot;
   const activeVoice = voiceSnap?.config.selectedVoice;
@@ -41,8 +45,35 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         <h2 className="text-sm sm:text-base font-semibold text-white tracking-tight truncate">
           {title}
         </h2>
-        <span className="hidden sm:inline text-xs text-gray-500 font-mono shrink-0">
-          / Windows 11
+        <span
+          className={`hidden sm:inline-flex items-center gap-1.5 text-xs font-mono shrink-0 ${
+            backendStatus === 'connecting'
+              ? 'text-amber-300'
+              : backendStatus === 'offline'
+              ? 'text-rose-400'
+              : executionMode === 'cloud_global'
+              ? 'text-cyan-300'
+              : 'text-gray-400'
+          }`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              backendStatus === 'connecting'
+                ? 'bg-amber-400 animate-pulse'
+                : backendStatus === 'offline'
+                ? 'bg-rose-400'
+                : executionMode === 'cloud_global'
+                ? 'bg-cyan-400'
+                : 'bg-emerald-400'
+            }`}
+          />
+          {backendStatus === 'connecting'
+            ? 'Connecting Cloud...'
+            : backendStatus === 'offline'
+            ? 'Backend Offline'
+            : executionMode === 'cloud_global'
+            ? 'Global Cloud'
+            : 'Windows 11 Local'}
         </span>
       </div>
 

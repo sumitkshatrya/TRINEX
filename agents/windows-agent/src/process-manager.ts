@@ -1,11 +1,39 @@
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ProcessInfo } from '@deskpilot/shared-types';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class WindowsProcessManager {
   public async listRunningProcesses(): Promise<ProcessInfo[]> {
+    if (process.platform !== 'win32') {
+      try {
+        const { stdout } = await execFileAsync('ps', ['-eo', 'pid=,comm=,rss=']);
+        return stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 50)
+          .map((line) => {
+            const parts = line.split(/\s+/);
+            const pid = parseInt(parts[0] || '0', 10);
+            const name = parts[1] || 'process';
+            const rssKb = parseInt(parts[2] || '0', 10);
+            return {
+              pid,
+              name,
+              windowTitle: `Cloud Runtime (${process.platform})`,
+              memoryMb: Number.isFinite(rssKb) ? Math.round(rssKb / 1024) : undefined,
+              startedAt: new Date().toISOString()
+            };
+          })
+          .filter((p) => p.pid > 0);
+      } catch {
+        return [];
+      }
+    }
+
     try {
       const psScript = `
         Get-Process | Where-Object { $_.MainWindowTitle } |

@@ -5,7 +5,8 @@ export const AppDiscoverySourceSchema = z.enum([
   'registry',
   'path',
   'custom_directory',
-  'running_process'
+  'running_process',
+  'cloud_web'
 ]);
 export type AppDiscoverySource = z.infer<typeof AppDiscoverySourceSchema>;
 

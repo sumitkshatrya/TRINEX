@@ -1,10 +1,11 @@
-import { exec } from 'node:child_process';
+import { exec, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DiscoveredApp } from '@deskpilot/shared-types';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 export class WindowsAppScanner {
   private cachedApps: DiscoveredApp[] = [];
@@ -17,6 +18,13 @@ export class WindowsAppScanner {
     }
 
     const appMap = new Map<string, DiscoveredApp>();
+
+    if (process.platform !== 'win32') {
+      await this.scanPosixAndCloudApps(appMap);
+      this.cachedApps = Array.from(appMap.values());
+      this.lastScanTimestamp = Date.now();
+      return this.cachedApps;
+    }
 
     // 1. Scan Start Menu Shortcuts (.lnk)
     await this.scanStartMenu(appMap);
@@ -194,6 +202,65 @@ export class WindowsAppScanner {
           isAuthorized: true
         });
       }
+    }
+  }
+
+  private async scanPosixAndCloudApps(appMap: Map<string, DiscoveredApp>): Promise<void> {
+    const posixTools = [
+      { name: 'Node.js', aliases: ['node'], cmd: 'node', publisher: 'OpenJS Foundation' },
+      { name: 'npm', aliases: ['npm'], cmd: 'npm', publisher: 'npm Inc.' },
+      { name: 'Git', aliases: ['git'], cmd: 'git', publisher: 'Git' },
+      { name: 'Python 3', aliases: ['python', 'python3'], cmd: 'python3', publisher: 'Python Software Foundation' },
+      { name: 'cURL', aliases: ['curl'], cmd: 'curl', publisher: 'curl' }
+    ];
+
+    for (const tool of posixTools) {
+      try {
+        const { stdout } = await execFileAsync('which', [tool.cmd]);
+        const resolved = stdout.split(/\r?\n/)[0]?.trim();
+        if (resolved && fs.existsSync(resolved)) {
+          const id = `posix_${tool.cmd}`;
+          appMap.set(id, {
+            id,
+            name: tool.name,
+            aliases: tool.aliases,
+            executablePath: resolved,
+            publisher: tool.publisher,
+            source: 'path',
+            isRunning: false,
+            lastSeenAt: new Date().toISOString(),
+            isAuthorized: true
+          });
+        }
+      } catch {}
+    }
+
+    const cloudWebApps = [
+      { name: 'YouTube', aliases: ['youtube'], url: 'https://www.youtube.com', publisher: 'Google' },
+      { name: 'GitHub', aliases: ['github'], url: 'https://github.com', publisher: 'GitHub' },
+      { name: 'VS Code Web', aliases: ['vscode', 'vs code', 'code'], url: 'https://vscode.dev', publisher: 'Microsoft' },
+      { name: 'ChatGPT', aliases: ['chatgpt', 'chat gpt'], url: 'https://chatgpt.com', publisher: 'OpenAI' },
+      { name: 'Gmail', aliases: ['gmail', 'mail'], url: 'https://mail.google.com', publisher: 'Google' },
+      { name: 'LinkedIn', aliases: ['linkedin'], url: 'https://www.linkedin.com', publisher: 'LinkedIn' },
+      { name: 'Wellfound', aliases: ['wellfound', 'well found'], url: 'https://wellfound.com', publisher: 'Wellfound' },
+      { name: 'Figma', aliases: ['figma'], url: 'https://www.figma.com', publisher: 'Figma' },
+      { name: 'Google Drive', aliases: ['drive', 'google drive'], url: 'https://drive.google.com', publisher: 'Google' },
+      { name: 'Microsoft Word Web', aliases: ['ms word', 'word'], url: 'https://www.office.com/launch/word', publisher: 'Microsoft' }
+    ];
+
+    for (const webApp of cloudWebApps) {
+      const id = `cloud_${webApp.name.toLowerCase().replace(/[^a-z0-9]/g, '_')}`;
+      appMap.set(id, {
+        id,
+        name: webApp.name,
+        aliases: webApp.aliases,
+        executablePath: webApp.url,
+        publisher: webApp.publisher,
+        source: 'cloud_web',
+        isRunning: false,
+        lastSeenAt: new Date().toISOString(),
+        isAuthorized: true
+      });
     }
   }
 }

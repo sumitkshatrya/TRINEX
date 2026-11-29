@@ -1,7 +1,7 @@
+import './env.js';
 import express from 'express';
 import cors from 'cors';
 import http from 'node:http';
-import dotenv from 'dotenv';
 import { globalState } from './state.js';
 import { WebSocketManager } from './websocket.js';
 import { createHealthRouter, setShuttingDown } from './routes/health.js';
@@ -19,7 +19,7 @@ import { requestTelemetryMiddleware } from './middleware/request-telemetry.js';
 import { securityHeadersMiddleware } from './middleware/security-headers.js';
 import { createRateLimiter } from './middleware/rate-limiter.js';
 
-dotenv.config();
+// Remove duplicate dotenv.config() call (loaded before state initialization above)
 
 // Top-level Process Safety Boundaries (prevents child process or network unhandled errors from terminating daemon)
 process.on('uncaughtException', (err: any) => {
@@ -44,11 +44,24 @@ const configuredOrigins = (
   .map((o) => o.trim())
   .filter(Boolean);
 
+const isAllowedOrigin = (origin: string): boolean => {
+  if (configuredOrigins.includes('*') || configuredOrigins.includes(origin)) {
+    return true;
+  }
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) {
+    return true;
+  }
+  if (/^https:\/\/(?:[a-z0-9-]+--)?trinex-[a-z0-9-]+\.(?:netlify\.app|netlify\.live)$/i.test(origin)) {
+    return true;
+  }
+  return false;
+};
+
 app.use(
   cors({
     origin: (origin, callback) => {
       // Allow same-origin/non-browser requests (no Origin) and Electron file:// ('null' origin)
-      if (!origin || origin === 'null' || configuredOrigins.includes('*') || configuredOrigins.includes(origin)) {
+      if (!origin || origin === 'null' || isAllowedOrigin(origin)) {
         callback(null, true);
       } else {
         callback(new Error(`Origin ${origin} not allowed by CORS policy`));

@@ -25,3 +25,15 @@ services:
         value: ""
       - key: ELEVENLABS_API_KEY
         value: ""
+      - key: ELEVENLABS_TRINEX_VOICE_ID
+        value: ""
+      - key: ELEVENLABS_FEMALE_VOICE_ID
+        value: ""
+      - key: TRINEX_VOICE_ID
+        value: "Microsoft Andrew Online (Natural) - English (United States),Microsoft Guy Online (Natural) - English (United States),Microsoft Prabhat Online (Natural) - English (India),Google UK English Male,Microsoft Mark"
+      - key: FEMALE_VOICE_ID
+        value: "Microsoft Aria Online (Natural) - English (United States),Microsoft Jenny Online (Natural) - English (United States),Microsoft Neerja Online (Natural) - English (India),Google UK English Female,Microsoft Zira Desktop"
+      - key: OPENAI_TTS_TRINEX_VOICE
+        value: "onyx"
+      - key: OPENAI_TTS_FEMALE_VOICE
+        value: "nova"

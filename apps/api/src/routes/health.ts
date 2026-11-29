@@ -28,6 +28,7 @@ export function createHealthRouter(state: AppState): Router {
       version: '0.1.0',
       nodeVersion: process.version,
       platform: process.platform,
+      executionMode: process.platform === 'win32' ? 'local_desktop' : 'cloud_global',
       uptimeSeconds: Math.floor(process.uptime()),
       emergencyStop: state.permissionEngine.isEmergencyStopActive(),
       registeredToolsCount: state.toolRegistry.list().length,

@@ -8,6 +8,7 @@ interface DigitalWorldExplorerProps {
   contextNodes: ContextNode[];
   onRefreshApps: () => Promise<void>;
   onLaunchApp: (appName: string) => Promise<void>;
+  executionMode?: 'local_desktop' | 'cloud_global';
 }
 
 export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
@@ -15,7 +16,8 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
   processes,
   contextNodes,
   onRefreshApps,
-  onLaunchApp
+  onLaunchApp,
+  executionMode = 'local_desktop'
 }) => {
   const [activeTab, setActiveTab] = useState<'apps' | 'processes' | 'graph'>('apps');
   const [searchQuery, setSearchQuery] = useState('');
@@ -52,10 +54,12 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
             <Compass className="w-4 h-4 text-accent-cyan shrink-0" />
             <span>Digital World Explorer</span>
           </h2>
-          <p className="text-xs text-gray-400 mt-0.5 break-words">
-            Structured, permission-aware representation of your Windows applications, active processes, and project graph.
-          </p>
-        </div>
+            <p className="text-xs text-gray-400 mt-0.5 break-words">
+              {executionMode === 'cloud_global'
+                ? 'Structured, permission-aware representation of Cloud Web Apps, Global Runtime tools, and active processes.'
+                : 'Structured, permission-aware representation of your Windows applications, active processes, and project graph.'}
+            </p>
+          </div>
 
         <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3 w-full xl:w-auto shrink-0">
           <div className="relative flex-1 sm:flex-initial">
@@ -76,7 +80,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
             className="min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface hover:bg-surface-elevated border border-border text-xs text-gray-200 transition disabled:opacity-50 shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span>Rescan Windows</span>
+            <span>{executionMode === 'cloud_global' ? 'Rescan Cloud Apps' : 'Rescan Windows'}</span>
           </button>
         </div>
       </div>

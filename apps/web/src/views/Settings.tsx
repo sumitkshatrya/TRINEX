@@ -34,19 +34,24 @@ const COMMON_TIMEZONES = [
 ];
 
 export const Settings: React.FC = () => {
+  const cloudApiFallback =
+    (import.meta.env && import.meta.env.VITE_API_BASE
+      ? String(import.meta.env.VITE_API_BASE).trim().replace(/\/+$/, '')
+      : '') || 'https://trinex-ayt9.onrender.com';
+
   const getDefaultApiHost = () => {
     if (typeof window === 'undefined') return 'http://localhost:4000';
-    if (
-      window.location.protocol === 'file:' ||
-      window.location.port === '5173' ||
-      /\.(netlify\.app|netlify\.live)$/i.test(window.location.hostname)
-    ) {
+    if (/\.(netlify\.app|netlify\.live)$/i.test(window.location.hostname)) {
+      return cloudApiFallback;
+    }
+    if (window.location.protocol === 'file:' || window.location.port === '5173') {
       return 'http://localhost:4000';
     }
     return window.location.origin;
   };
 
   const [apiHost, setApiHost] = useState(resolveApiBase() || getDefaultApiHost());
+  const [browserVoices, setBrowserVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const defaultWsUrl = apiHost.startsWith('http')
     ? `${apiHost.replace(/^http/, 'ws').replace(/\/+$/, '')}/ws`
     : typeof window !== 'undefined'
@@ -109,8 +114,26 @@ export const Settings: React.FC = () => {
     const unsub = audioPlaybackManager.subscribe((snap) => {
       setVoiceSnap(snap);
     });
+
+    const loadVoices = () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        const list = window.speechSynthesis
+          .getVoices()
+          .map((v) => ({ name: v.name, lang: v.lang }))
+          .filter((v) => v.name);
+        setBrowserVoices(list);
+      }
+    };
+    loadVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener?.('voiceschanged', loadVoices);
+    }
+
     return () => {
       unsub();
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', loadVoices);
+      }
     };
   }, []);
 
@@ -291,6 +314,31 @@ export const Settings: React.FC = () => {
             )}
           </div>
 
+          {browserVoices.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-xs text-gray-400">
+                Active Browser / Neural Voice Override (Optional)
+              </label>
+              <select
+                value={browserVoices.some((v) => v.name === config.voiceId) ? config.voiceId : ''}
+                onChange={(e) => {
+                  const chosen = e.target.value;
+                  void audioPlaybackManager.updatePreferences({ voiceId: chosen });
+                }}
+                className="w-full min-h-[40px] bg-surface-elevated border border-border text-xs rounded-lg px-3 py-2 text-white focus:outline-none focus:border-accent-violet"
+              >
+                <option value="">
+                  Auto-Select Best Neural Voice ({config.selectedVoice === 'female' ? 'Female' : 'TRINEX Male'})
+                </option>
+                {browserVoices.map((v) => (
+                  <option key={`${v.name}_${v.lang}`} value={v.name}>
+                    {v.name} ({v.lang})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           {voiceSnap.lastError && (
             <div className="p-3 rounded-lg bg-rose-950/50 border border-rose-500/40 text-xs text-rose-200 flex items-start gap-2">
               <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
@@ -458,10 +506,40 @@ export const Settings: React.FC = () => {
 
           {/* Backend API Configuration */}
           <div className="space-y-3 pt-4 border-t border-border/50">
-            <h3 className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
-              <Server className="w-4 h-4 text-accent-cyan shrink-0" />
-              <span>TRINEX API Server</span>
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-white uppercase tracking-wider flex items-center gap-2">
+                <Server className="w-4 h-4 text-accent-cyan shrink-0" />
+                <span>TRINEX API Server (Local &amp; Global)</span>
+              </h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApiHost(cloudApiFallback);
+                    try {
+                      window.localStorage?.setItem('trinex_api_base', cloudApiFallback);
+                      notifyApiBaseChanged();
+                    } catch {}
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-[11px] font-mono text-cyan-200 transition"
+                >
+                  Global Cloud
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setApiHost('http://localhost:4000');
+                    try {
+                      window.localStorage?.setItem('trinex_api_base', 'http://localhost:4000');
+                      notifyApiBaseChanged();
+                    } catch {}
+                  }}
+                  className="px-2.5 py-1 rounded-md bg-surface-elevated hover:bg-surface border border-border text-[11px] font-mono text-gray-300 transition"
+                >
+                  Local Desktop
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs text-gray-400 mb-1">API Base URL</label>

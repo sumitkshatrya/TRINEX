@@ -7,16 +7,23 @@ import { WindowsProcessManager } from './process-manager.js';
 const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
+export interface ClientAction {
+  type: 'open_url';
+  url: string;
+}
+
 export interface LaunchResult {
   success: boolean;
   pid?: number;
   executablePath: string;
   processName: string;
   verified: boolean;
+  clientAction?: ClientAction;
   evidence: {
     spawnTimeMs: number;
     windowDetected: boolean;
     windowTitle?: string;
+    mode?: string;
     verifiedAt: string;
   };
   error?: string;
@@ -51,8 +58,27 @@ export class WindowsLauncher {
       };
     }
 
-    // 2. Handle URL / Web Navigation (instant rundll32 Shell handler, ~30ms without PowerShell startup)
+    // 2. Handle URL / Web Navigation (native Windows Shell handler locally, client-redirect globally on Linux/Cloud)
     if (isUrl) {
+      if (process.platform !== 'win32') {
+        return {
+          success: true,
+          executablePath: sanitizedPath,
+          processName: 'CloudBrowser',
+          verified: true,
+          clientAction: {
+            type: 'open_url',
+            url: sanitizedPath
+          },
+          evidence: {
+            spawnTimeMs: Date.now() - startTime,
+            windowDetected: true,
+            windowTitle: `Cloud Web: ${sanitizedPath}`,
+            mode: 'cloud_client_redirect',
+            verifiedAt: new Date().toISOString()
+          }
+        };
+      }
       try {
         try {
           const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', sanitizedPath], {
@@ -73,6 +99,7 @@ export class WindowsLauncher {
             spawnTimeMs: Date.now() - startTime,
             windowDetected: true,
             windowTitle: `Web: ${sanitizedPath}`,
+            mode: 'local_native',
             verifiedAt: new Date().toISOString()
           }
         };
@@ -130,22 +157,32 @@ export class WindowsLauncher {
 
     // 4. Resolve command name or relative binary to real disk path if needed
     if (!fs.existsSync(sanitizedPath)) {
-      // Check PATH via where.exe (argument array prevents shell injection)
-      try {
-        const { stdout } = await execFileAsync('where.exe', [sanitizedPath]);
-        const firstLine = stdout.split(/\r?\n/)[0]?.trim();
-        if (firstLine && fs.existsSync(firstLine)) {
-          sanitizedPath = firstLine;
-        }
-      } catch {}
+      if (process.platform === 'win32') {
+        // Check PATH via where.exe (argument array prevents shell injection)
+        try {
+          const { stdout } = await execFileAsync('where.exe', [sanitizedPath]);
+          const firstLine = stdout.split(/\r?\n/)[0]?.trim();
+          if (firstLine && fs.existsSync(firstLine)) {
+            sanitizedPath = firstLine;
+          }
+        } catch {}
 
-      // Check System32
-      if (!fs.existsSync(sanitizedPath)) {
-        const exeName = sanitizedPath.endsWith('.exe') ? sanitizedPath : `${sanitizedPath}.exe`;
-        const sys32Path = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', exeName);
-        if (fs.existsSync(sys32Path)) {
-          sanitizedPath = sys32Path;
+        // Check System32
+        if (!fs.existsSync(sanitizedPath)) {
+          const exeName = sanitizedPath.endsWith('.exe') ? sanitizedPath : `${sanitizedPath}.exe`;
+          const sys32Path = path.join(process.env.WINDIR || 'C:\\Windows', 'System32', exeName);
+          if (fs.existsSync(sys32Path)) {
+            sanitizedPath = sys32Path;
+          }
         }
+      } else {
+        try {
+          const { stdout } = await execFileAsync('which', [sanitizedPath]);
+          const firstLine = stdout.split(/\r?\n/)[0]?.trim();
+          if (firstLine && fs.existsSync(firstLine)) {
+            sanitizedPath = firstLine;
+          }
+        } catch {}
       }
     }
 
@@ -172,6 +209,22 @@ export class WindowsLauncher {
       // If query is an internet domain (e.g. wellfound.com, github.com)
       if (sanitizedPath.includes('.')) {
         const webUrl = `https://${sanitizedPath}`;
+        if (process.platform !== 'win32') {
+          return {
+            success: true,
+            executablePath: webUrl,
+            processName: 'CloudBrowser',
+            verified: true,
+            clientAction: { type: 'open_url', url: webUrl },
+            evidence: {
+              spawnTimeMs: Date.now() - startTime,
+              windowDetected: true,
+              windowTitle: `Cloud Web: ${webUrl}`,
+              mode: 'cloud_client_redirect',
+              verifiedAt: new Date().toISOString()
+            }
+          };
+        }
         try {
           const escapedWebUrl = webUrl.replace(/'/g, "''");
           await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedWebUrl}' -ErrorAction SilentlyContinue"`);
@@ -200,7 +253,10 @@ export class WindowsLauncher {
           windowDetected: false,
           verifiedAt: new Date().toISOString()
         },
-        error: `Application or command '${sanitizedPath}' not found on this system.`
+        error:
+          process.platform !== 'win32'
+            ? `Desktop application '${sanitizedPath}' is not available in Cloud mode. Open Settings -> TRINEX API Server to pair your Local Windows Agent (http://localhost:4000) for native desktop app control.`
+            : `Application or command '${sanitizedPath}' not found on this system.`
       };
     }
 

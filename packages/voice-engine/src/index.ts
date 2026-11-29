@@ -99,16 +99,6 @@ export function selectBestWebSpeechVoice<T extends WebSpeechVoiceLike>(
 ): T | null {
   if (!voices || voices.length === 0) return null;
 
-  if (customVoiceId && customVoiceId.trim()) {
-    const target = customVoiceId.trim().toLowerCase();
-    const exactMatch = voices.find(
-      (v) =>
-        v.name.toLowerCase() === target ||
-        (v.voiceURI && v.voiceURI.toLowerCase() === target)
-    );
-    if (exactMatch) return exactMatch;
-  }
-
   const isKnownFemale = (v: T) => {
     const name = `${v.name} ${v.voiceURI || ''}`.toLowerCase();
     return KNOWN_FEMALE_VOICE_HINTS.some((hint) => name.includes(hint));
@@ -118,6 +108,36 @@ export function selectBestWebSpeechVoice<T extends WebSpeechVoiceLike>(
     const name = `${v.name} ${v.voiceURI || ''}`.toLowerCase();
     return KNOWN_MALE_VOICE_HINTS.some((hint) => name.includes(hint));
   };
+
+  const isGenderCompatible = (v: T) =>
+    profile === 'female' ? !isKnownMale(v) : !isKnownFemale(v);
+
+  if (customVoiceId && customVoiceId.trim()) {
+    const targets = customVoiceId
+      .split(',')
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    for (const target of targets) {
+      const exactMatch = voices.find(
+        (v) =>
+          isGenderCompatible(v) &&
+          (v.name.toLowerCase() === target ||
+            (v.voiceURI && v.voiceURI.toLowerCase() === target))
+      );
+      if (exactMatch) return exactMatch;
+    }
+
+    for (const target of targets) {
+      const partialMatch = voices.find(
+        (v) =>
+          isGenderCompatible(v) &&
+          (v.name.toLowerCase().includes(target) ||
+            (v.voiceURI && v.voiceURI.toLowerCase().includes(target)))
+      );
+      if (partialMatch) return partialMatch;
+    }
+  }
 
   const scoreLocale = (v: T) => {
     const lang = (v.lang || '').toLowerCase();

@@ -5,5 +5,5 @@
     "noEmit": true,
     "moduleResolution": "NodeNext"
   },
-  "include": ["**/*.ts"]
+  "include": ["**/*.ts", "../apps/web/src/vite-env.d.ts"]
 }

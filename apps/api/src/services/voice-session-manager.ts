@@ -231,13 +231,25 @@ $synth.Dispose()
           : activeVoice === 'trinex'
           ? capability.trinexVoice.id
           : '';
+      const shouldUpgradeCachedDefault =
+        activeVoice === 'trinex' &&
+        capability.trinexVoice.customVoiceConfigured &&
+        (!existing.voiceId || existing.voiceId === DEFAULT_TRINEX_SAPI_VOICE);
+      const effectiveVoiceId = shouldUpgradeCachedDefault
+        ? resolvedVoiceId
+        : existing.voiceId || resolvedVoiceId;
+      const userCustomTrinex =
+        activeVoice === 'trinex' &&
+        Boolean(effectiveVoiceId) &&
+        effectiveVoiceId !== DEFAULT_TRINEX_SAPI_VOICE;
       return {
         ...existing,
         userId: cleanUserId,
-        voiceId: existing.voiceId || resolvedVoiceId,
+        voiceId: effectiveVoiceId,
         femaleVoiceId: capability.femaleVoice.id,
         trinexVoiceId: capability.trinexVoice.id,
-        trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+        trinexCustomVoiceConfigured:
+          capability.trinexVoice.customVoiceConfigured || userCustomTrinex,
         voiceEnabled: existing.voiceEnabled ?? !existing.isMuted,
         greetingEnabled: existing.greetingEnabled ?? true,
         autoGreetingEnabled: existing.autoGreetingEnabled ?? true,
@@ -353,7 +365,11 @@ $synth.Dispose()
       voiceId: nextVoiceId,
       femaleVoiceId: capability.femaleVoice.id,
       trinexVoiceId: capability.trinexVoice.id,
-      trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+      trinexCustomVoiceConfigured:
+        capability.trinexVoice.customVoiceConfigured ||
+        (nextSelectedVoice === 'trinex' &&
+          Boolean(nextVoiceId) &&
+          nextVoiceId !== DEFAULT_TRINEX_SAPI_VOICE),
       language: patch.language || current.language || 'en-IN',
       audioFormat: nextAudioFormat,
       isMuted: nextMuted,
@@ -721,10 +737,20 @@ $synth.Dispose()
       this.activeSessions.set(cleanUserId, session);
       this.activeSpeakerSession = session;
 
-      const sapiVoice =
+      const rawTarget =
         selectedVoice === 'female'
           ? process.env.FEMALE_VOICE_ID?.trim() || DEFAULT_FEMALE_SAPI_VOICE
           : process.env.TRINEX_VOICE_ID?.trim() || DEFAULT_TRINEX_SAPI_VOICE;
+      const installedSapi = this.getInstalledSapiVoices();
+      const candidates = rawTarget.split(',').map((s) => s.trim()).filter(Boolean);
+      const matchedSapi = candidates.find((c) =>
+        installedSapi.some(
+          (v) => v.id.toLowerCase() === c.toLowerCase() || v.name.toLowerCase() === c.toLowerCase()
+        )
+      );
+      const sapiVoice =
+        matchedSapi ||
+        (selectedVoice === 'female' ? DEFAULT_FEMALE_SAPI_VOICE : DEFAULT_TRINEX_SAPI_VOICE);
       const proc = this.sapiRunner.spawnSpeak(cleanText, sapiVoice);
       session.childProcess = proc;
 

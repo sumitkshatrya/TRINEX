@@ -603,6 +603,7 @@ export class AudioPlaybackManager {
 
   public async updatePreferences(patch: {
     voiceProvider?: VoiceProviderId;
+    voiceId?: string;
     language?: string;
     voiceEnabled?: boolean;
     isMuted?: boolean;
@@ -957,7 +958,7 @@ export class AudioPlaybackManager {
         const loaded = synth.getVoices();
         if (loaded && loaded.length > 0) finish();
       };
-      const timer = setTimeout(finish, 500);
+      const timer = setTimeout(finish, 1500);
       try {
         synth.addEventListener?.('voiceschanged', onChanged);
       } catch {
@@ -1282,8 +1283,16 @@ export class AudioPlaybackManager {
       };
     }
 
+    const isLegacyLocalDefault =
+      !this.config.voiceId ||
+      this.config.voiceId === 'Microsoft David Desktop' ||
+      this.config.voiceId === 'Microsoft Zira Desktop';
     const customTargetId =
-      targetVoice === 'female' ? this.config.femaleVoiceId : this.config.trinexVoiceId;
+      this.config.selectedVoice === targetVoice && !isLegacyLocalDefault
+        ? this.config.voiceId
+        : targetVoice === 'female'
+        ? this.config.femaleVoiceId
+        : this.config.trinexVoiceId;
     const chosenVoice = selectBestWebSpeechVoice(voices, targetVoice, customTargetId);
     const resolvedVoiceId = chosenVoice?.name || customTargetId || `web_speech:${targetVoice}`;
     const hasEnInVoice = voices.some((v) => (v.lang || '').toLowerCase().startsWith('en-in'));
