@@ -443,6 +443,150 @@ export class LanguageDetector {
   }
 }
 
+const CLIENT_WEB_SERVICES: Record<string, string> = {
+  'well found': 'https://wellfound.com',
+  'wellfound': 'https://wellfound.com',
+  'angellist': 'https://wellfound.com',
+  'angel list': 'https://wellfound.com',
+  'instagram': 'https://www.instagram.com',
+  'insta': 'https://www.instagram.com',
+  'facebook': 'https://www.facebook.com',
+  'fb': 'https://www.facebook.com',
+  'threads': 'https://www.threads.net',
+  'snapchat': 'https://web.snapchat.com',
+  'telegram': 'https://web.telegram.org',
+  'pinterest': 'https://www.pinterest.com',
+  'quora': 'https://www.quora.com',
+  'twitch': 'https://www.twitch.tv',
+  'tiktok': 'https://www.tiktok.com',
+  'medium': 'https://medium.com',
+  'chatgpt': 'https://chatgpt.com',
+  'chat gpt': 'https://chatgpt.com',
+  'claude': 'https://claude.ai',
+  'gemini': 'https://gemini.google.com',
+  'perplexity': 'https://www.perplexity.ai',
+  'grok': 'https://grok.com',
+  'deepseek': 'https://chat.deepseek.com',
+  'figma': 'https://www.figma.com',
+  'canva': 'https://www.canva.com',
+  'notion': 'https://www.notion.so',
+  'slack': 'https://app.slack.com',
+  'trello': 'https://trello.com',
+  'zoom': 'https://zoom.us',
+  'google meet': 'https://meet.google.com',
+  'meet': 'https://meet.google.com',
+  'google drive': 'https://drive.google.com',
+  'drive': 'https://drive.google.com',
+  'google docs': 'https://docs.google.com',
+  'google sheets': 'https://sheets.google.com',
+  'google maps': 'https://maps.google.com',
+  'maps': 'https://maps.google.com',
+  'google calendar': 'https://calendar.google.com',
+  'google translate': 'https://translate.google.com',
+  'linkedin': 'https://www.linkedin.com',
+  'twitter': 'https://x.com',
+  'x.com': 'https://x.com',
+  'netflix': 'https://www.netflix.com',
+  'spotify': 'https://open.spotify.com',
+  'prime video': 'https://www.primevideo.com',
+  'amazon prime': 'https://www.primevideo.com',
+  'hotstar': 'https://www.hotstar.com',
+  'jiohotstar': 'https://www.hotstar.com',
+  'amazon': 'https://www.amazon.in',
+  'flipkart': 'https://www.flipkart.com',
+  'myntra': 'https://www.myntra.com',
+  'zomato': 'https://www.zomato.com',
+  'swiggy': 'https://www.swiggy.com',
+  'wikipedia': 'https://www.wikipedia.org',
+  'reddit': 'https://www.reddit.com',
+  'whatsapp': 'https://web.whatsapp.com',
+  'discord': 'https://discord.com',
+  'gmail': 'https://mail.google.com',
+  'stackoverflow': 'https://stackoverflow.com',
+  'stack overflow': 'https://stackoverflow.com',
+  'leetcode': 'https://leetcode.com',
+  'vercel': 'https://vercel.com',
+  'netlify': 'https://app.netlify.com',
+  'supabase': 'https://supabase.com',
+  'firebase': 'https://console.firebase.google.com',
+  'youtube': 'https://www.youtube.com',
+  'github': 'https://github.com',
+  'google': 'https://www.google.com',
+  'vscode': 'https://vscode.dev',
+  'vs code': 'https://vscode.dev',
+  'visual studio code': 'https://vscode.dev',
+  'ms word': 'https://www.office.com/launch/word',
+  'microsoft word': 'https://www.office.com/launch/word',
+  'ms excel': 'https://www.office.com/launch/excel',
+  'microsoft excel': 'https://www.office.com/launch/excel',
+  'ms powerpoint': 'https://www.office.com/launch/powerpoint',
+  'microsoft powerpoint': 'https://www.office.com/launch/powerpoint',
+  'outlook': 'https://outlook.live.com',
+  'onenote': 'https://www.onenote.com'
+};
+
+/**
+ * Synchronously resolves target web URLs for cloud/browser launch commands
+ * so click/Enter actions can invoke window.open inside the active user gesture.
+ */
+export function resolveClientLaunchUrls(input: string): string[] {
+  if (!input || !input.trim()) return [];
+  const raw = input
+    .trim()
+    .replace(
+      /^(?:hey|hay|hi|high|hair|hear|hello|suno|ok|okay)?\s*(?:trinex|trinax|trainex|trimex|trynex|trinx|trenex|trinox)[,:\s]*/i,
+      ''
+    )
+    .trim();
+  const lower = raw.toLowerCase();
+  const hasLaunchVerb =
+    /\b(open|launch|start|run|visit|kholo|khol|chalao|on karo)\b/i.test(lower);
+  if (!hasLaunchVerb && !/^https?:\/\//i.test(raw) && !CLIENT_WEB_SERVICES[lower]) {
+    return [];
+  }
+
+  const cleaned = raw
+    .replace(/^(?:please|pls|just)\s+/i, '')
+    .replace(/\b(?:in|on|from|via|with|using|me|mein|par|pe|se)\s+(?:google\s+)?chrome\b/gi, '')
+    .replace(/\b(?:google\s+)?chrome\s+(?:me|mein|par|pe|se)\b/gi, '')
+    .replace(/\b(?:in|on|from|via|me|mein)\s+(?:the\s+)?browser\b/gi, '')
+    .trim();
+
+  const segments = cleaned
+    .split(/\s*(?:\band\b|\baur\b|\bthen\b|\bphir\b|&|,)\s*/i)
+    .map((s) =>
+      s
+        .replace(/^(?:please|pls|also|then|open|launch|start|run|visit|kholo|khol|chalao)\s+/i, '')
+        .replace(/\s+(?:open|launch|start|run|kholo|khol|chalao|on karo|karo|do)$/i, '')
+        .trim()
+    )
+    .filter(Boolean);
+
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  for (const seg of segments) {
+    const segLower = seg.toLowerCase();
+    let matched: string | null = null;
+    for (const [key, url] of Object.entries(CLIENT_WEB_SERVICES)) {
+      const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      if (new RegExp(`\\b${escaped}\\b`, 'i').test(segLower)) {
+        matched = url;
+        break;
+      }
+    }
+    if (!matched && /^https?:\/\/[^\s]+$/i.test(seg)) {
+      matched = seg;
+    } else if (!matched && /^[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)$/i.test(segLower)) {
+      matched = `https://${segLower}`;
+    }
+    if (matched && !seen.has(matched)) {
+      seen.add(matched);
+      urls.push(matched);
+    }
+  }
+  return urls;
+}
+
 export class VoiceEngine {
   private state: VoiceState = {
     isListening: false,

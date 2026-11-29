@@ -14,6 +14,7 @@ import { SecurityCenter } from './views/SecurityCenter';
 import { Settings } from './views/Settings';
 import { audioPlaybackManager } from './services/AudioPlaybackManager';
 import { useGlobalVoiceAgent } from './hooks/useGlobalVoiceAgent';
+import { resolveClientLaunchUrls } from '@deskpilot/voice-engine';
 import {
   Mission,
   DiscoveredApp,
@@ -118,6 +119,7 @@ export const App: React.FC = () => {
   selectedMissionIdRef.current = selectedMission?.id || null;
   const activeSessionMissionIdsRef = useRef<Set<string>>(new Set());
   const handledClientActionKeysRef = useRef<Set<string>>(new Set());
+  const recentlyOpenedUrlsRef = useRef<Map<string, number>>(new Map());
 
   const executeClientAction = useCallback((action: { type?: string; url?: string } | undefined, dedupKey: string) => {
     if (!action || action.type !== 'open_url' || !action.url) return;
@@ -125,9 +127,26 @@ export const App: React.FC = () => {
     if (handledClientActionKeysRef.current.has(dedupKey)) return;
     handledClientActionKeysRef.current.add(dedupKey);
 
+    const lastOpenedAt = recentlyOpenedUrlsRef.current.get(action.url) || 0;
+    if (Date.now() - lastOpenedAt < 5000) return;
+
+    const nativeBridge = (window as any).trinexNative;
+    if (nativeBridge && typeof nativeBridge.openExternal === 'function') {
+      recentlyOpenedUrlsRef.current.set(action.url, Date.now());
+      nativeBridge.openExternal(action.url);
+      return;
+    }
+
     try {
-      const opened = window.open(action.url, '_blank', 'noopener,noreferrer');
-      if (!opened) {
+      // Omit 'noopener' in windowFeatures so browsers return the Window reference (otherwise spec forces null)
+      const opened = window.open(action.url, '_blank');
+      if (opened) {
+        try {
+          opened.opener = null;
+        } catch {}
+        recentlyOpenedUrlsRef.current.set(action.url, Date.now());
+        setPendingClientUrls((prev) => prev.filter((u) => u !== action.url));
+      } else {
         setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
       }
     } catch {
@@ -372,7 +391,13 @@ export const App: React.FC = () => {
   }, [apiBase, fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
 
   // 3. User Actions Handlers
-  const handleSubmitPrompt = async (prompt: string) => {
+  const handleSubmitPrompt = async (prompt: string, options?: { fromVoice?: boolean }) => {
+    if (executionMode === 'cloud_global' && !options?.fromVoice) {
+      const syncUrls = resolveClientLaunchUrls(prompt);
+      for (const url of syncUrls) {
+        executeClientAction({ type: 'open_url', url }, `sync_${url}_${Date.now()}`);
+      }
+    }
     setOrbState('planning');
     try {
       const res = await apiFetch('/api/v1/missions', {
@@ -401,8 +426,13 @@ export const App: React.FC = () => {
   };
 
   const handleDirectLaunchApp = async (appName: string) => {
-    if (/^https?:\/\//i.test(appName.trim()) && executionMode === 'cloud_global') {
-      executeClientAction({ type: 'open_url', url: appName.trim() }, `direct_${Date.now()}`);
+    if (executionMode === 'cloud_global') {
+      const directUrls = /^https?:\/\//i.test(appName.trim())
+        ? [appName.trim()]
+        : resolveClientLaunchUrls(appName);
+      for (const url of directUrls) {
+        executeClientAction({ type: 'open_url', url }, `direct_${url}_${Date.now()}`);
+      }
     }
     setOrbState('executing');
     try {

@@ -316,6 +316,19 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                         <pre className="text-gray-300 whitespace-pre-wrap break-words">
                           {JSON.stringify(step.result.output, null, 2)}
                         </pre>
+                        {typeof (step.result.output as any)?.openUrl === 'string' &&
+                          /^https?:\/\//i.test((step.result.output as any).openUrl) && (
+                            <div className="pt-2">
+                              <a
+                                href={(step.result.output as any).openUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/50 text-cyan-200 font-sans text-xs font-medium transition"
+                              >
+                                Open {(step.result.output as any).openUrl}
+                              </a>
+                            </div>
+                          )}
                       </div>
                     )}
                   </div>

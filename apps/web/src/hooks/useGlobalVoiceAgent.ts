@@ -32,7 +32,7 @@ const attemptedGreetingSessions = new Set<string>();
 
 export interface VoiceActionHandlers {
   onNavigateSection: (section: AppNavSection) => void;
-  onSubmitPrompt: (prompt: string) => Promise<void>;
+  onSubmitPrompt: (prompt: string, options?: { fromVoice?: boolean }) => Promise<void>;
   onEmergencyStop: (activate: boolean) => Promise<void>;
   onRefreshApps: () => Promise<void>;
   onClearAllMissions: () => Promise<void>;
@@ -308,7 +308,9 @@ export function useGlobalVoiceAgent(
       }
 
       try {
-        await handlersRef.current.onSubmitPrompt(trimmed);
+        await handlersRef.current.onSubmitPrompt(trimmed, {
+          fromVoice: Boolean(options.fromVoice)
+        });
         if (isMountedRef.current) {
           setLivePromptText('');
           showTransientFeedback(`Executed: "${trimmed}"`, 2000);
