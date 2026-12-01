@@ -188,7 +188,7 @@ export class ToolRegistry {
         success: false,
         output: null,
         error: err.message || 'Unknown tool execution error occurred',
-        evidence: { errorStack: err.stack },
+        evidence: { errorType: err?.name || 'Error' },
         executionTimeMs: Date.now() - startTime,
         verified: false
       };

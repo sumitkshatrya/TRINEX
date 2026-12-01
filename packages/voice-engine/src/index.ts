@@ -526,8 +526,45 @@ const CLIENT_WEB_SERVICES: Record<string, string> = {
 };
 
 /**
- * Synchronously resolves target web URLs for cloud/browser launch commands
+ * Strictly validates an external navigation URL (http/https only, valid hostname, no dangerous schemes).
+ */
+export function validateExternalNavigationUrl(rawUrl: string): {
+  valid: boolean;
+  normalizedUrl?: string;
+  reason?: string;
+} {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) {
+    return { valid: false, reason: 'Empty URL' };
+  }
+  if (/[\r\n\0\x00-\x1f\s]/.test(trimmed)) {
+    return { valid: false, reason: 'URL contains whitespace or control characters' };
+  }
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+    return { valid: false, reason: 'Unsafe URL protocol rejected' };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return { valid: false, reason: `Unsupported protocol '${parsed.protocol}'` };
+    }
+    if (!parsed.hostname || parsed.hostname.length > 253) {
+      return { valid: false, reason: 'Invalid hostname' };
+    }
+    const isLocalhost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+    if (!isLocalhost && !parsed.hostname.includes('.')) {
+      return { valid: false, reason: 'Hostname must include a valid domain suffix' };
+    }
+    return { valid: true, normalizedUrl: parsed.toString() };
+  } catch {
+    return { valid: false, reason: 'Malformed URL' };
+  }
+}
+
+/**
+ * Synchronously resolves target web URLs for explicit browser navigation commands
  * so click/Enter actions can invoke window.open inside the active user gesture.
+ * Never guesses arbitrary domains from unrelated words.
  */
 export function resolveClientLaunchUrls(input: string): string[] {
   if (!input || !input.trim()) return [];
@@ -540,8 +577,17 @@ export function resolveClientLaunchUrls(input: string): string[] {
     .trim();
   const lower = raw.toLowerCase();
   const hasLaunchVerb =
-    /\b(open|launch|start|run|visit|kholo|khol|chalao|on karo)\b/i.test(lower);
+    /\b(open|launch|start|run|visit|browse|navigate|kholo|khol|chalao|on karo)\b/i.test(lower);
   if (!hasLaunchVerb && !/^https?:\/\//i.test(raw) && !CLIENT_WEB_SERVICES[lower]) {
+    return [];
+  }
+
+  // Do not treat desktop-only / non-navigation workflows as direct client browser URLs
+  if (
+    /\b(job|naukri|career|auto apply|secret|evolve|market|demand|audit|inspect|click|dabao|type|fill|bharo|project folder|file explorer)\b/i.test(
+      lower
+    )
+  ) {
     return [];
   }
 
@@ -556,7 +602,7 @@ export function resolveClientLaunchUrls(input: string): string[] {
     .split(/\s*(?:\band\b|\baur\b|\bthen\b|\bphir\b|&|,)\s*/i)
     .map((s) =>
       s
-        .replace(/^(?:please|pls|also|then|open|launch|start|run|visit|kholo|khol|chalao)\s+/i, '')
+        .replace(/^(?:please|pls|also|then|open|launch|start|run|visit|browse|navigate\s+to|kholo|khol|chalao)\s+/i, '')
         .replace(/\s+(?:open|launch|start|run|kholo|khol|chalao|on karo|karo|do)$/i, '')
         .trim()
     )
@@ -575,9 +621,11 @@ export function resolveClientLaunchUrls(input: string): string[] {
       }
     }
     if (!matched && /^https?:\/\/[^\s]+$/i.test(seg)) {
-      matched = seg;
+      const check = validateExternalNavigationUrl(seg);
+      if (check.valid && check.normalizedUrl) matched = check.normalizedUrl;
     } else if (!matched && /^[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)$/i.test(segLower)) {
-      matched = `https://${segLower}`;
+      const check = validateExternalNavigationUrl(`https://${segLower}`);
+      if (check.valid && check.normalizedUrl) matched = check.normalizedUrl;
     }
     if (matched && !seen.has(matched)) {
       seen.add(matched);

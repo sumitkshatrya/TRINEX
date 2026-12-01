@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { LanguageDetector } from '@deskpilot/voice-engine';
+import { LanguageDetector, validateExternalNavigationUrl } from '@deskpilot/voice-engine';
 import { MissionStep, RiskLevel } from '@deskpilot/shared-types';
 import { AppState } from './state.js';
 
@@ -588,36 +588,39 @@ export class MissionPlanner {
     if (!targetUrl) {
       const urlMatch = raw.match(/https?:\/\/[^\s]+/i);
       if (urlMatch) {
-        targetUrl = urlMatch[0];
+        const check = validateExternalNavigationUrl(urlMatch[0]);
+        if (check.valid && check.normalizedUrl) {
+          targetUrl = check.normalizedUrl;
+        }
       } else if (/\b[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)\b/i.test(lower)) {
         const domainMatch = lower.match(/[a-zA-Z0-9-]+\.(com|org|net|io|in|co|ai|app|dev)/i);
-        if (domainMatch) targetUrl = `https://${domainMatch[0]}`;
+        if (domainMatch) {
+          const check = validateExternalNavigationUrl(`https://${domainMatch[0]}`);
+          if (check.valid && check.normalizedUrl) {
+            targetUrl = check.normalizedUrl;
+          }
+        }
       }
     }
 
     const useChromeBrowser =
       /\b(?:in|on|from|via|with|using|me|mein|par|pe|se)\s+(?:google\s+)?chrome\b/i.test(lower) ||
       /\b(?:google\s+)?chrome\s+(?:me|mein|par|pe|se)\b/i.test(lower);
-    const useAnyBrowser =
-      useChromeBrowser ||
-      /\b(?:in|on|from|via|me|mein)\s+(?:the\s+)?browser\b/i.test(lower) ||
-      /\bwebsite\b/i.test(lower);
+    const isExplicitSearch =
+      /\b(search|google search|find online|dhundo|khojo)\b/i.test(lower) &&
+      !(/\b(job|naukri|career)\b/i.test(lower));
 
-    if (!targetUrl && useAnyBrowser) {
-      const browserTarget = raw
+    if (!targetUrl && isExplicitSearch) {
+      const searchTarget = raw
         .replace(/\b(?:in|on|from|via|with|using|me|mein|par|pe|se)\s+(?:google\s+)?chrome\b/gi, ' ')
         .replace(/\b(?:google\s+)?chrome\s+(?:me|mein|par|pe|se)\b/gi, ' ')
         .replace(/\b(?:in|on|from|via|me|mein)\s+(?:the\s+)?browser\b/gi, ' ')
-        .replace(/\b(?:please|pls|just|open|launch|start|run|visit|website|site|kholo|khol|chalao|on karo|karo|do)\b/gi, ' ')
+        .replace(/\b(?:please|pls|just|search|google|find online|dhundo|khojo|for|karo|do)\b/gi, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 
-      if (browserTarget) {
-        if (/^[a-zA-Z0-9-]+$/.test(browserTarget)) {
-          targetUrl = `https://www.${browserTarget.toLowerCase()}.com`;
-        } else {
-          targetUrl = `https://www.google.com/search?q=${encodeURIComponent(browserTarget)}`;
-        }
+      if (searchTarget && searchTarget.length >= 2) {
+        targetUrl = `https://www.google.com/search?q=${encodeURIComponent(searchTarget)}`;
       }
     }
 

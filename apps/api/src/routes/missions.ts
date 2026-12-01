@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { AppState } from '../state.js';
 import { MissionPlanner } from '../planner.js';
-import { validateBody } from '../middleware/validation.js';
+import { validateBody, validateParams } from '../middleware/validation.js';
+import { requireRole } from '../middleware/auth.js';
 
 const CreateMissionSchema = z.object({
   prompt: z.string().min(1, 'Prompt cannot be empty').max(3000, 'Prompt exceeds maximum length of 3000 characters'),
@@ -10,12 +11,16 @@ const CreateMissionSchema = z.object({
 });
 
 const StepActionSchema = z.object({
-  stepId: z.string().min(1, 'stepId is required'),
-  reason: z.string().optional()
+  stepId: z.string().min(1, 'stepId is required').max(128),
+  reason: z.string().max(500).optional()
 });
 
 const CancelMissionSchema = z.object({
-  reason: z.string().optional()
+  reason: z.string().max(500).optional()
+});
+
+const MissionIdParamSchema = z.object({
+  id: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid mission ID format')
 });
 
 export function createMissionsRouter(state: AppState): Router {
@@ -29,8 +34,9 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Create new mission from natural language prompt
-  router.post('/missions', validateBody(CreateMissionSchema), async (req, res) => {
+  router.post('/missions', requireRole('operator'), validateBody(CreateMissionSchema), async (req, res) => {
     const { prompt, autoStart } = req.body;
+    const actor = req.auth?.userId || 'user';
 
     try {
       const draft = await planner.plan(prompt);
@@ -42,26 +48,26 @@ export function createMissionsRouter(state: AppState): Router {
         draft.overallRiskLevel
       );
 
-      state.logAudit('user', 'mission:create', mission.id, mission.overallRiskLevel, 'SUCCESS', {
+      state.logAudit(actor, 'mission:create', mission.id, mission.overallRiskLevel, 'SUCCESS', {
         intent: draft.interpretedIntent,
         stepCount: draft.steps.length
       });
 
       if (autoStart) {
         // Run asynchronously without blocking response
-        state.missionEngine.runMission(mission.id, 'user').catch((err) => {
+        state.missionEngine.runMission(mission.id, actor).catch((err) => {
           console.error(`Error running mission ${mission.id}:`, err);
         });
       }
 
       res.status(201).json({ success: true, mission });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch {
+      res.status(500).json({ success: false, error: 'Failed to plan mission' });
     }
   });
 
   // Get single mission
-  router.get('/missions/:id', (req, res) => {
+  router.get('/missions/:id', validateParams(MissionIdParamSchema), (req, res) => {
     const missionId = String(req.params.id);
     const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
@@ -71,7 +77,7 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Run or resume mission
-  router.post('/missions/:id/run', async (req, res) => {
+  router.post('/missions/:id/run', requireRole('operator'), validateParams(MissionIdParamSchema), async (req, res) => {
     const missionId = String(req.params.id);
     const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
@@ -79,69 +85,104 @@ export function createMissionsRouter(state: AppState): Router {
     }
 
     try {
-      const updated = await state.missionEngine.runMission(missionId, 'user');
+      const updated = await state.missionEngine.runMission(missionId, req.auth?.userId || 'user');
       res.json({ success: true, mission: updated });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+    } catch {
+      res.status(500).json({ success: false, error: 'Failed to execute mission' });
     }
   });
 
   // Cancel mission
-  router.post('/missions/:id/cancel', validateBody(CancelMissionSchema), (req, res) => {
-    const { reason } = req.body;
-    const missionId = String(req.params.id);
-    const cancelled = state.missionEngine.cancelMission(missionId, reason || 'Cancelled via API');
-    if (!cancelled) {
-      return res.status(404).json({ success: false, error: 'Mission not found' });
+  router.post(
+    '/missions/:id/cancel',
+    requireRole('operator'),
+    validateParams(MissionIdParamSchema),
+    validateBody(CancelMissionSchema),
+    (req, res) => {
+      const { reason } = req.body;
+      const missionId = String(req.params.id);
+      const cancelled = state.missionEngine.cancelMission(missionId, reason || 'Cancelled via API');
+      if (!cancelled) {
+        return res.status(404).json({ success: false, error: 'Mission not found' });
+      }
+      state.logAudit(req.auth?.userId || 'user', 'mission:cancel', missionId, 'LOW', 'CANCELLED', { reason });
+      res.json({ success: true, mission: cancelled });
     }
-    state.logAudit('user', 'mission:cancel', missionId, 'LOW', 'CANCELLED', { reason });
-    res.json({ success: true, mission: cancelled });
-  });
+  );
 
   // Approve pending step
-  router.post('/missions/:id/approve', validateBody(StepActionSchema), async (req, res) => {
-    const { stepId } = req.body;
-    const missionId = String(req.params.id);
-    const mission = state.missionEngine.getMission(missionId);
-    if (!mission) {
-      return res.status(404).json({ success: false, error: 'Mission not found' });
-    }
-    if (!mission.steps.some((s) => s.id === stepId)) {
-      return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
-    }
+  router.post(
+    '/missions/:id/approve',
+    requireRole('admin'),
+    validateParams(MissionIdParamSchema),
+    validateBody(StepActionSchema),
+    async (req, res) => {
+      const { stepId } = req.body;
+      const missionId = String(req.params.id);
+      const mission = state.missionEngine.getMission(missionId);
+      if (!mission) {
+        return res.status(404).json({ success: false, error: 'Mission not found' });
+      }
+      if (!mission.steps.some((s) => s.id === stepId)) {
+        return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
+      }
 
-    try {
-      const resumed = await state.missionEngine.approveStepAndResume(missionId, stepId, 'user');
-      state.logAudit('user', 'mission:approve_step', `${missionId}:${stepId}`, 'MEDIUM', 'SUCCESS');
-      res.json({ success: true, mission: resumed });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      try {
+        const resumed = await state.missionEngine.approveStepAndResume(
+          missionId,
+          stepId,
+          req.auth?.userId || 'user'
+        );
+        state.logAudit(
+          req.auth?.userId || 'user',
+          'mission:approve_step',
+          `${missionId}:${stepId}`,
+          'MEDIUM',
+          'SUCCESS'
+        );
+        res.json({ success: true, mission: resumed });
+      } catch {
+        res.status(500).json({ success: false, error: 'Failed to approve step' });
+      }
     }
-  });
+  );
 
   // Reject pending step
-  router.post('/missions/:id/reject', validateBody(StepActionSchema), (req, res) => {
-    const { stepId, reason } = req.body;
-    const missionId = String(req.params.id);
-    const mission = state.missionEngine.getMission(missionId);
-    if (!mission) {
-      return res.status(404).json({ success: false, error: 'Mission not found' });
-    }
-    if (!mission.steps.some((s) => s.id === stepId)) {
-      return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
-    }
+  router.post(
+    '/missions/:id/reject',
+    requireRole('operator'),
+    validateParams(MissionIdParamSchema),
+    validateBody(StepActionSchema),
+    (req, res) => {
+      const { stepId, reason } = req.body;
+      const missionId = String(req.params.id);
+      const mission = state.missionEngine.getMission(missionId);
+      if (!mission) {
+        return res.status(404).json({ success: false, error: 'Mission not found' });
+      }
+      if (!mission.steps.some((s) => s.id === stepId)) {
+        return res.status(404).json({ success: false, error: `Step '${stepId}' not found` });
+      }
 
-    try {
-      const rejected = state.missionEngine.rejectStep(missionId, stepId, reason);
-      state.logAudit('user', 'mission:reject_step', `${missionId}:${stepId}`, 'MEDIUM', 'DENIED', { reason });
-      res.json({ success: true, mission: rejected });
-    } catch (err: any) {
-      res.status(500).json({ success: false, error: err.message });
+      try {
+        const rejected = state.missionEngine.rejectStep(missionId, stepId, reason);
+        state.logAudit(
+          req.auth?.userId || 'user',
+          'mission:reject_step',
+          `${missionId}:${stepId}`,
+          'MEDIUM',
+          'DENIED',
+          { reason }
+        );
+        res.json({ success: true, mission: rejected });
+      } catch {
+        res.status(500).json({ success: false, error: 'Failed to reject step' });
+      }
     }
-  });
+  );
 
   // Get mission evidence (Proof of Work)
-  router.get('/missions/:id/evidence', (req, res) => {
+  router.get('/missions/:id/evidence', validateParams(MissionIdParamSchema), (req, res) => {
     const missionId = String(req.params.id);
     const mission = state.missionEngine.getMission(missionId);
     if (!mission) {
@@ -164,20 +205,22 @@ export function createMissionsRouter(state: AppState): Router {
   });
 
   // Delete single mission
-  router.delete('/missions/:id', (req, res) => {
+  router.delete('/missions/:id', requireRole('operator'), validateParams(MissionIdParamSchema), (req, res) => {
     const id = String(req.params.id);
     const deleted = state.missionEngine.deleteMission(id);
     if (!deleted) {
       return res.status(404).json({ success: false, error: 'Mission not found' });
     }
-    state.logAudit('user', 'mission:delete', id, 'LOW', 'SUCCESS', { id });
+    state.logAudit(req.auth?.userId || 'user', 'mission:delete', id, 'LOW', 'SUCCESS', { id });
     res.json({ success: true, message: `Mission ${id} deleted` });
   });
 
   // Clear all missions
-  router.delete('/missions', (req, res) => {
+  router.delete('/missions', requireRole('admin'), (req, res) => {
     const count = state.missionEngine.clearAllMissions();
-    state.logAudit('user', 'mission:clear_all', 'all', 'MEDIUM', 'SUCCESS', { deletedCount: count });
+    state.logAudit(req.auth?.userId || 'user', 'mission:clear_all', 'all', 'MEDIUM', 'SUCCESS', {
+      deletedCount: count
+    });
     res.json({ success: true, message: `Cleared ${count} missions`, deletedCount: count });
   });
 

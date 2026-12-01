@@ -3,12 +3,17 @@ import { z } from 'zod';
 import { MarketAnalyzer, CodeEvolver } from '@deskpilot/architect-agent';
 import { WebResearcher } from '@deskpilot/researcher-agent';
 import { AppState } from '../state.js';
-import { validateBody } from '../middleware/validation.js';
+import { validateBody, validateQuery } from '../middleware/validation.js';
+import { requireRole } from '../middleware/auth.js';
 
 const EvolveFeatureSchema = z.object({
-  featureName: z.string().min(1, 'featureName cannot be empty'),
-  description: z.string().min(1, 'description cannot be empty'),
-  targetFiles: z.array(z.string()).optional()
+  featureName: z.string().min(1, 'featureName cannot be empty').max(200),
+  description: z.string().min(1, 'description cannot be empty').max(2000),
+  targetFiles: z.array(z.string().max(300)).max(50).optional()
+});
+
+const ResearchQuerySchema = z.object({
+  query: z.string().max(300).optional()
 });
 
 export function createAdvisorRouter(state: AppState): Router {
@@ -36,7 +41,7 @@ export function createAdvisorRouter(state: AppState): Router {
   });
 
   // 2. Autonomous Feature Evolution
-  router.post('/advisor/evolve', validateBody(EvolveFeatureSchema), async (req, res) => {
+  router.post('/advisor/evolve', requireRole('admin'), validateBody(EvolveFeatureSchema), async (req, res) => {
     const { featureName, description, targetFiles } = req.body;
 
     if (state.permissionEngine.isEmergencyStopActive()) {
@@ -72,7 +77,7 @@ export function createAdvisorRouter(state: AppState): Router {
   });
 
   // 3. Research Topic & Competitor Capabilities
-  router.get('/advisor/research', async (req, res) => {
+  router.get('/advisor/research', validateQuery(ResearchQuerySchema), async (req, res) => {
     const query = String(req.query.query || 'AI Agent 2026').trim().slice(0, 300);
     try {
       const topic = await researcher.queryTopic(query);

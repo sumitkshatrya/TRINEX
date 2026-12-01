@@ -2,9 +2,10 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { AppState } from '../state.js';
 import { validateBody } from '../middleware/validation.js';
+import { requireRole } from '../middleware/auth.js';
 
 const EmergencyStopSchema = z.object({
-  reason: z.string().optional()
+  reason: z.string().max(300).optional()
 });
 
 const PreAuthorizeSchema = z.object({
@@ -32,7 +33,7 @@ export function createPermissionsRouter(state: AppState): Router {
   });
 
   // Emergency STOP trigger
-  router.post('/permissions/emergency-stop', validateBody(EmergencyStopSchema), (req, res) => {
+  router.post('/permissions/emergency-stop', requireRole('operator'), validateBody(EmergencyStopSchema), (req, res) => {
     const { reason } = req.body;
     state.permissionEngine.triggerEmergencyStop(reason || 'Emergency STOP triggered via Security Center');
 
@@ -59,7 +60,7 @@ export function createPermissionsRouter(state: AppState): Router {
   });
 
   // Emergency STOP reset
-  router.post('/permissions/emergency-stop/reset', (req, res) => {
+  router.post('/permissions/emergency-stop/reset', requireRole('admin'), (req, res) => {
     state.permissionEngine.resetEmergencyStop();
     state.logAudit('user', 'security:emergency_stop_reset', 'system:all', 'HIGH', 'SUCCESS');
     res.json({
@@ -70,7 +71,7 @@ export function createPermissionsRouter(state: AppState): Router {
   });
 
   // Pre-authorization toggle
-  router.post('/permissions/pre-authorize', validateBody(PreAuthorizeSchema), (req, res) => {
+  router.post('/permissions/pre-authorize', requireRole('admin'), validateBody(PreAuthorizeSchema), (req, res) => {
     const { scope, enabled } = req.body;
 
     if (enabled) {

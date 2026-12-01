@@ -52,12 +52,25 @@ export const VoiceConfigSchema = z.object({
   autoGreetingEnabled: z.boolean().default(true),
   speechRate: z.number().min(0.5).max(2.0).default(1.0),
   speechVolume: z.number().min(0).max(1).default(1.0),
+  micSensitivity: z.number().min(0.2).max(2.5).default(1.0),
+  noiseSuppression: z.boolean().default(true),
+  echoCancellation: z.boolean().default(true),
+  preferredMicDeviceId: z.string().optional(),
   timezoneMode: TimezoneModeSchema.default('auto'),
   manualTimezone: z.string().optional(),
   detectedTimezone: z.string().optional(),
   updatedAt: z.string().default(() => new Date().toISOString())
 });
 export type VoiceConfig = z.infer<typeof VoiceConfigSchema>;
+
+export interface VoiceProviderHealth {
+  provider: VoiceProviderId;
+  available: boolean;
+  healthy: boolean;
+  latencyMs?: number;
+  reason?: string;
+  checkedAt: string;
+}
 
 export interface InstalledVoiceInfo {
   id: string;
@@ -71,6 +84,7 @@ export interface InstalledVoiceInfo {
 export interface VoiceCatalogStatus {
   activeProvider: VoiceProviderId;
   availableProviders: VoiceProviderId[];
+  providerHealth?: VoiceProviderHealth[];
   installedSapiVoices: InstalledVoiceInfo[];
   femaleVoice: {
     id: string;

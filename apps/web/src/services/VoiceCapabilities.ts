@@ -1,0 +1,125 @@
+export interface VoiceDeviceOption {
+  deviceId: string;
+  label: string;
+  isBluetoothLikely: boolean;
+}
+
+export interface AdaptiveVadState {
+  noiseFloor: number;
+  consecutiveSpeechFrames: number;
+  lastSpeechAt: number;
+}
+
+const PREFERRED_MIME_TYPES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+  'audio/wav'
+];
+
+export function detectSpeechRecognitionClass(): any | null {
+  if (typeof window === 'undefined') return null;
+  return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
+}
+
+export function selectBestMediaRecorderMimeType(
+  mediaRecorderClass: typeof MediaRecorder | undefined = typeof MediaRecorder !== 'undefined'
+    ? MediaRecorder
+    : undefined
+): string | null {
+  if (!mediaRecorderClass) return null;
+  if (typeof mediaRecorderClass.isTypeSupported !== 'function') {
+    return 'audio/webm';
+  }
+  for (const mime of PREFERRED_MIME_TYPES) {
+    try {
+      if (mediaRecorderClass.isTypeSupported(mime)) {
+        return mime;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+export function createAdaptiveVadState(initialNoiseFloor = 3): AdaptiveVadState {
+  return {
+    noiseFloor: initialNoiseFloor,
+    consecutiveSpeechFrames: 0,
+    lastSpeechAt: 0
+  };
+}
+
+/**
+ * Computes an adaptive speech threshold from the rolling ambient noise floor and user sensitivity.
+ * Higher sensitivity (up to 2.5) lowers the threshold; lower sensitivity (down to 0.2) raises it.
+ */
+export function computeAdaptiveVadThreshold(noiseFloor: number, sensitivity = 1.0): number {
+  const clampedSens = Math.min(2.5, Math.max(0.2, sensitivity));
+  const baseMargin = 6.5 / clampedSens;
+  const adaptive = noiseFloor * (1.25 / clampedSens) + baseMargin;
+  return Math.max(4, Math.min(45, Math.round(adaptive * 10) / 10));
+}
+
+/**
+ * Evaluates a single audio frame against adaptive VAD state with hysteresis and noise-floor EMA tracking.
+ */
+export function evaluateAdaptiveVadFrame(
+  state: AdaptiveVadState,
+  level: number,
+  now: number,
+  options: { sensitivity?: number; isRecording: boolean; hangoverMs?: number }
+): {
+  threshold: number;
+  shouldStartRecording: boolean;
+  shouldStopRecording: boolean;
+} {
+  const sensitivity = options.sensitivity ?? 1.0;
+  const hangoverMs = options.hangoverMs ?? 650;
+  const threshold = computeAdaptiveVadThreshold(state.noiseFloor, sensitivity);
+
+  if (level >= threshold) {
+    state.consecutiveSpeechFrames += 1;
+    state.lastSpeechAt = now;
+    const shouldStartRecording = !options.isRecording && state.consecutiveSpeechFrames >= 2;
+    return { threshold, shouldStartRecording, shouldStopRecording: false };
+  }
+
+  state.consecutiveSpeechFrames = 0;
+
+  // Update ambient noise floor slowly when not actively speaking
+  if (!options.isRecording) {
+    const clampedSample = Math.min(level, threshold);
+    state.noiseFloor = Math.max(1, state.noiseFloor * 0.94 + clampedSample * 0.06);
+  }
+
+  const shouldStopRecording = options.isRecording && now - state.lastSpeechAt > hangoverMs;
+  return { threshold, shouldStartRecording: false, shouldStopRecording };
+}
+
+export async function listAudioInputDevices(): Promise<VoiceDeviceOption[]> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) {
+    return [];
+  }
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((d) => d.kind === 'audioinput')
+      .map((d, idx) => {
+        const label = d.label || `Microphone ${idx + 1}`;
+        const isBluetoothLikely = /bluetooth|airpods|buds|headset|hands-free|wh-|wf-|jabra|bose|sony/i.test(
+          label
+        );
+        return {
+          deviceId: d.deviceId,
+          label,
+          isBluetoothLikely
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+

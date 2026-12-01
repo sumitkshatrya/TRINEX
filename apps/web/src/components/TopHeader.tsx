@@ -84,7 +84,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             <button
               type="button"
               onClick={voiceAgent.toggleHandsFree}
-              className="flex items-center gap-1 sm:gap-1.5 text-gray-300 hover:text-white transition min-h-[28px]"
+              className="flex items-center gap-1 sm:gap-1.5 text-slate-200 hover:text-white transition min-h-[32px] px-1"
               title={
                 voiceAgent.isHandsFree
                   ? 'Hands-free voice control active across all pages (Click to pause)'

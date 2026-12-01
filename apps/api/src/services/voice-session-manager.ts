@@ -6,6 +6,7 @@ import {
   VoiceCatalogStatus,
   VoiceConfig,
   VoiceProfileId,
+  VoiceProviderHealth,
   VoiceProviderId
 } from '@deskpilot/shared-types';
 import { PersistenceManager } from '../persistence.js';
@@ -44,7 +45,7 @@ export type VoiceEventListener = (
 ) => void;
 
 export interface SapiRunner {
-  spawnSpeak(scriptText: string, voiceName: string): ChildProcess;
+  spawnSpeak(scriptText: string, voiceName: string, options?: { rate?: number; volume?: number }): ChildProcess;
   killProcess(proc: ChildProcess): void;
 }
 
@@ -58,14 +59,19 @@ export class BackendVoiceSessionManager {
   private listeners = new Set<VoiceEventListener>();
   private cachedSapiVoices: InstalledVoiceInfo[] | null = null;
   private sapiRunner: SapiRunner;
+  private providerHealthMap = new Map<VoiceProviderId, VoiceProviderHealth>();
 
   constructor(
     private persistence: PersistenceManager,
     sapiRunner?: SapiRunner
   ) {
     this.sapiRunner = sapiRunner || {
-      spawnSpeak: (cleanText: string, voiceName: string) => {
+      spawnSpeak: (cleanText: string, voiceName: string, options = {}) => {
         const safeVoice = voiceName.replace(/['"`;$|&><\\]/g, '').trim();
+        const speechRate = typeof options.rate === 'number' ? options.rate : 1.0;
+        const sapiRate = Math.max(-5, Math.min(5, Math.round((speechRate - 1.0) * 5)));
+        const speechVol = typeof options.volume === 'number' ? options.volume : 1.0;
+        const sapiVol = Math.max(0, Math.min(100, Math.round(speechVol * 100)));
         const psScript = `
 Add-Type -AssemblyName System.Speech
 $synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
@@ -73,8 +79,8 @@ try {
   $synth.SelectVoice('${safeVoice}')
 } catch {
 }
-$synth.Rate = 0
-$synth.Volume = 90
+$synth.Rate = ${sapiRate}
+$synth.Volume = ${sapiVol}
 $synth.Speak('${cleanText}')
 $synth.Dispose()
 `;
@@ -188,9 +194,42 @@ $synth.Dispose()
     const resolvedTrinexId = customTrinexId || DEFAULT_TRINEX_SAPI_VOICE;
     const resolvedFemaleId = customFemaleId || DEFAULT_FEMALE_SAPI_VOICE;
 
+    const nowIso = new Date().toISOString();
+    const providerHealth: VoiceProviderHealth[] = [
+      this.providerHealthMap.get('elevenlabs') || {
+        provider: 'elevenlabs',
+        available: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
+        healthy: Boolean(process.env.ELEVENLABS_API_KEY?.trim()),
+        reason: process.env.ELEVENLABS_API_KEY?.trim() ? undefined : 'ELEVENLABS_API_KEY not configured',
+        checkedAt: nowIso
+      },
+      this.providerHealthMap.get('openai_tts') || {
+        provider: 'openai_tts',
+        available: Boolean(process.env.OPENAI_API_KEY?.trim()),
+        healthy: Boolean(process.env.OPENAI_API_KEY?.trim()),
+        reason: process.env.OPENAI_API_KEY?.trim() ? undefined : 'OPENAI_API_KEY not configured',
+        checkedAt: nowIso
+      },
+      this.providerHealthMap.get('windows_sapi') || {
+        provider: 'windows_sapi',
+        available: process.platform === 'win32',
+        healthy: process.platform === 'win32',
+        reason: process.platform === 'win32' ? undefined : 'Windows SAPI is only available on Windows hosts',
+        checkedAt: nowIso
+      },
+      {
+        provider: 'web_speech',
+        available: true,
+        healthy: true,
+        reason: 'Browser-dependent; capability verified on client device',
+        checkedAt: nowIso
+      }
+    ];
+
     return {
       activeProvider,
       availableProviders,
+      providerHealth,
       installedSapiVoices: this.getInstalledSapiVoices(),
       femaleVoice: {
         id: resolvedFemaleId,
@@ -255,6 +294,10 @@ $synth.Dispose()
         autoGreetingEnabled: existing.autoGreetingEnabled ?? true,
         speechRate: typeof existing.speechRate === 'number' ? existing.speechRate : 1.0,
         speechVolume: typeof existing.speechVolume === 'number' ? existing.speechVolume : 1.0,
+        micSensitivity: typeof existing.micSensitivity === 'number' ? existing.micSensitivity : 1.0,
+        noiseSuppression: existing.noiseSuppression ?? true,
+        echoCancellation: existing.echoCancellation ?? true,
+        preferredMicDeviceId: existing.preferredMicDeviceId,
         timezoneMode: existing.timezoneMode || 'auto',
         manualTimezone: existing.manualTimezone,
         detectedTimezone: existing.detectedTimezone,
@@ -285,6 +328,9 @@ $synth.Dispose()
       autoGreetingEnabled: true,
       speechRate: 1.0,
       speechVolume: 1.0,
+      micSensitivity: 1.0,
+      noiseSuppression: true,
+      echoCancellation: true,
       timezoneMode: 'auto',
       updatedAt: new Date().toISOString()
     };
@@ -304,6 +350,10 @@ $synth.Dispose()
       autoGreetingEnabled: boolean;
       speechRate: number;
       speechVolume: number;
+      micSensitivity: number;
+      noiseSuppression: boolean;
+      echoCancellation: boolean;
+      preferredMicDeviceId: string;
       timezoneMode: 'auto' | 'manual';
       manualTimezone: string;
       detectedTimezone: string;
@@ -388,6 +438,18 @@ $synth.Dispose()
         typeof patch.speechVolume === 'number'
           ? Math.min(1.0, Math.max(0.0, patch.speechVolume))
           : current.speechVolume ?? 1.0,
+      micSensitivity:
+        typeof patch.micSensitivity === 'number'
+          ? Math.min(2.5, Math.max(0.2, patch.micSensitivity))
+          : current.micSensitivity ?? 1.0,
+      noiseSuppression:
+        patch.noiseSuppression !== undefined ? patch.noiseSuppression : current.noiseSuppression ?? true,
+      echoCancellation:
+        patch.echoCancellation !== undefined ? patch.echoCancellation : current.echoCancellation ?? true,
+      preferredMicDeviceId:
+        patch.preferredMicDeviceId !== undefined
+          ? patch.preferredMicDeviceId
+          : current.preferredMicDeviceId,
       timezoneMode: patch.timezoneMode || current.timezoneMode || 'auto',
       manualTimezone:
         patch.manualTimezone !== undefined ? patch.manualTimezone : current.manualTimezone,
@@ -590,6 +652,12 @@ $synth.Dispose()
           }
 
           this.activeSessions.delete(cleanUserId);
+          this.providerHealthMap.set('elevenlabs', {
+            provider: 'elevenlabs',
+            available: true,
+            healthy: true,
+            checkedAt: new Date().toISOString()
+          });
           return {
             played: true,
             sessionId,
@@ -624,6 +692,13 @@ $synth.Dispose()
           };
         }
         console.warn('[VoiceSessionManager] ElevenLabs TTS notice:', err?.message || err);
+        this.providerHealthMap.set('elevenlabs', {
+          provider: 'elevenlabs',
+          available: true,
+          healthy: false,
+          reason: err?.message || 'ElevenLabs request failed',
+          checkedAt: new Date().toISOString()
+        });
       }
     }
 
@@ -647,7 +722,8 @@ $synth.Dispose()
             model: 'gpt-4o-mini-tts',
             voice: openAiVoice,
             input: params.text.slice(0, 800),
-            response_format: 'mp3'
+            response_format: 'mp3',
+            speed: Math.min(2.0, Math.max(0.5, config.speechRate ?? 1.0))
           }),
           signal: abortController.signal
         });
@@ -693,6 +769,12 @@ $synth.Dispose()
           }
 
           this.activeSessions.delete(cleanUserId);
+          this.providerHealthMap.set('openai_tts', {
+            provider: 'openai_tts',
+            available: true,
+            healthy: true,
+            checkedAt: new Date().toISOString()
+          });
           return {
             played: true,
             sessionId,
@@ -727,6 +809,13 @@ $synth.Dispose()
           };
         }
         console.warn('[VoiceSessionManager] OpenAI TTS notice:', err?.message || err);
+        this.providerHealthMap.set('openai_tts', {
+          provider: 'openai_tts',
+          available: true,
+          healthy: false,
+          reason: err?.message || 'OpenAI TTS request failed',
+          checkedAt: new Date().toISOString()
+        });
       }
     }
 
@@ -751,7 +840,10 @@ $synth.Dispose()
       const sapiVoice =
         matchedSapi ||
         (selectedVoice === 'female' ? DEFAULT_FEMALE_SAPI_VOICE : DEFAULT_TRINEX_SAPI_VOICE);
-      const proc = this.sapiRunner.spawnSpeak(cleanText, sapiVoice);
+      const proc = this.sapiRunner.spawnSpeak(cleanText, sapiVoice, {
+        rate: config.speechRate,
+        volume: config.speechVolume
+      });
       session.childProcess = proc;
 
       proc.once('exit', () => {

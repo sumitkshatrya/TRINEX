@@ -4,7 +4,11 @@ import cors from 'cors';
 import http from 'node:http';
 import { globalState } from './state.js';
 import { WebSocketManager } from './websocket.js';
-import { createHealthRouter, setShuttingDown } from './routes/health.js';
+import {
+  createHealthRouter,
+  setShuttingDown,
+  setWsClientCountProvider
+} from './routes/health.js';
 import { createAppsRouter } from './routes/apps.js';
 import { createMissionsRouter } from './routes/missions.js';
 import { createToolsRouter } from './routes/tools.js';
@@ -15,11 +19,11 @@ import { createAuditRouter } from './routes/audit.js';
 import { createVoiceRouter } from './routes/voice.js';
 import { createSkillsRouter } from './routes/skills.js';
 import { createAdvisorRouter } from './routes/advisor.js';
+import { createCommandsRouter } from './routes/commands.js';
 import { requestTelemetryMiddleware } from './middleware/request-telemetry.js';
 import { securityHeadersMiddleware } from './middleware/security-headers.js';
 import { createRateLimiter } from './middleware/rate-limiter.js';
-
-// Remove duplicate dotenv.config() call (loaded before state initialization above)
+import { authenticateRequest } from './middleware/auth.js';
 
 // Top-level Process Safety Boundaries (prevents child process or network unhandled errors from terminating daemon)
 process.on('uncaughtException', (err: any) => {
@@ -64,27 +68,32 @@ app.use(
       if (!origin || origin === 'null' || isAllowedOrigin(origin)) {
         callback(null, true);
       } else {
-        callback(new Error(`Origin ${origin} not allowed by CORS policy`));
+        const corsErr: any = new Error(`Origin ${origin} not allowed by CORS policy`);
+        corsErr.status = 403;
+        callback(corsErr);
       }
     }
   })
 );
 app.use(express.json({ limit: '10mb' }));
-app.use(createRateLimiter());
 app.use(requestTelemetryMiddleware());
+app.use(createRateLimiter());
 
 // High-concurrency socket configuration
 server.keepAliveTimeout = 65000;
 server.headersTimeout = 66000;
 server.maxConnections = 5000;
 
-// Attach WebSocket Manager
-const wsManager = new WebSocketManager(globalState);
+// Attach WebSocket Manager with origin & auth verification
+const wsManager = new WebSocketManager(globalState, isAllowedOrigin);
 wsManager.attach(server);
+setWsClientCountProvider(() => wsManager.getConnectedClientCount());
 
 // Versioned API Routes (/api/v1)
 const apiV1 = express.Router();
 apiV1.use(createHealthRouter(globalState));
+apiV1.use(authenticateRequest({ allowPublicHealth: true }));
+apiV1.use(createCommandsRouter(globalState));
 apiV1.use(createAppsRouter(globalState));
 apiV1.use(createMissionsRouter(globalState));
 apiV1.use(createToolsRouter(globalState));
@@ -98,7 +107,7 @@ apiV1.use(createAdvisorRouter(globalState));
 
 app.use('/api/v1', apiV1);
 
-// 404 Catch-All Middleware (Enterprise JSON response)
+// 404 Catch-All Middleware
 app.use((req: express.Request, res: express.Response) => {
   res.status(404).json({
     success: false,
@@ -108,13 +117,17 @@ app.use((req: express.Request, res: express.Response) => {
   });
 });
 
-// Error Handling Middleware
-app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  console.error('[TRINEX API Unhandled Error]', err);
+// Structured Error Handling Middleware (never leaks internal stack traces)
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error('[TRINEX API Unhandled Error]', err?.message || err);
   const status = typeof err.status === 'number' ? err.status : 500;
+  const safeMessage =
+    status >= 500 && process.env.NODE_ENV === 'production'
+      ? 'Internal Server Error'
+      : err.message || 'Internal Server Error';
   res.status(status).json({
     success: false,
-    error: err.message || 'Internal Server Error',
+    error: safeMessage,
     requestId: req.id,
     timestamp: new Date().toISOString()
   });

@@ -41,6 +41,10 @@ const VoiceConfigUpdateSchema = z.object({
   autoGreetingEnabled: z.boolean().optional(),
   speechRate: z.number().min(0.5).max(2.0).optional(),
   speechVolume: z.number().min(0).max(1).optional(),
+  micSensitivity: z.number().min(0.2).max(2.5).optional(),
+  noiseSuppression: z.boolean().optional(),
+  echoCancellation: z.boolean().optional(),
+  preferredMicDeviceId: z.string().max(256).optional(),
   timezoneMode: TimezoneModeSchema.optional(),
   manualTimezone: z
     .string()
@@ -58,6 +62,37 @@ const VoiceStopSchema = z.object({
   reason: z.string().optional()
 });
 
+const ALLOWED_AUDIO_MIME_BASES = new Map<string, { normalizedMime: string; ext: string; format: string }>([
+  ['audio/webm', { normalizedMime: 'audio/webm', ext: 'webm', format: 'webm' }],
+  ['audio/mp4', { normalizedMime: 'audio/mp4', ext: 'mp4', format: 'mp4' }],
+  ['audio/m4a', { normalizedMime: 'audio/mp4', ext: 'm4a', format: 'mp4' }],
+  ['audio/x-m4a', { normalizedMime: 'audio/mp4', ext: 'm4a', format: 'mp4' }],
+  ['audio/aac', { normalizedMime: 'audio/aac', ext: 'aac', format: 'aac' }],
+  ['audio/wav', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
+  ['audio/x-wav', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
+  ['audio/wave', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
+  ['audio/mpeg', { normalizedMime: 'audio/mpeg', ext: 'mp3', format: 'mp3' }],
+  ['audio/mp3', { normalizedMime: 'audio/mpeg', ext: 'mp3', format: 'mp3' }],
+  ['audio/ogg', { normalizedMime: 'audio/ogg', ext: 'ogg', format: 'ogg' }]
+]);
+
+export function normalizeAudioMimeType(rawMime?: string): {
+  valid: boolean;
+  normalizedMime: string;
+  ext: string;
+  format: string;
+} {
+  const cleaned = String(rawMime || 'audio/webm')
+    .trim()
+    .toLowerCase();
+  const base = cleaned.split(';')[0]?.trim() || '';
+  const match = ALLOWED_AUDIO_MIME_BASES.get(base);
+  if (!match) {
+    return { valid: false, normalizedMime: base, ext: 'webm', format: 'webm' };
+  }
+  return { valid: true, ...match };
+}
+
 const VoiceTranscribeAudioSchema = z.object({
   audioBase64: z
     .string()
@@ -65,7 +100,10 @@ const VoiceTranscribeAudioSchema = z.object({
     .max(8_000_000, 'Audio payload exceeds maximum allowed size'),
   mimeType: z
     .string()
-    .regex(/^audio\/[a-zA-Z0-9.+-]+(?:;\s*codecs=[^\s;]+)?$/, 'Invalid audio mimeType')
+    .max(120)
+    .refine((val) => normalizeAudioMimeType(val).valid, {
+      message: 'Unsupported or invalid audio MIME type. Supported: webm, mp4/m4a, aac, wav, mp3/mpeg, ogg'
+    })
     .optional()
     .default('audio/webm'),
   promptHint: z.string().max(300).optional()
@@ -125,6 +163,28 @@ export function createVoiceRouter(state: AppState): Router {
             startedAt: activeSession.startedAt
           }
         : null,
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // Voice provider health & capability diagnostics
+  router.get('/voice/diagnostics', (req, res) => {
+    const userId = resolveUserId(req);
+    const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
+    const voiceConfig = state.voiceSessionManager.getConfig(userId);
+    res.json({
+      success: true,
+      platform: process.platform,
+      cloudTranscriptionConfigured: Boolean(
+        process.env.OPENROUTER_API_KEY?.trim() ||
+          process.env.OPENAI_API_KEY?.trim() ||
+          process.env.GEMINI_API_KEY?.trim()
+      ),
+      supportedUploadMimeTypes: Array.from(ALLOWED_AUDIO_MIME_BASES.keys()),
+      providerHealth: catalog.providerHealth || [],
+      activeProvider: catalog.activeProvider,
+      availableProviders: catalog.availableProviders,
+      voiceConfig,
       timestamp: new Date().toISOString()
     });
   });
@@ -266,26 +326,22 @@ export function createVoiceRouter(state: AppState): Router {
   // Audio stream transcription endpoint (accepts base64 audio payload)
   router.post('/voice/transcribe-audio', validateBody(VoiceTranscribeAudioSchema), async (req, res) => {
     const requestAbort = new AbortController();
-    req.on('close', () => {
-      if (!res.writableEnded) {
+    res.on('close', () => {
+      if (!res.writableFinished) {
         requestAbort.abort('client_disconnected');
       }
     });
 
     try {
       const { audioBase64, mimeType = 'audio/webm', promptHint } = req.body;
+      const mimeMeta = normalizeAudioMimeType(mimeType);
+      const cleanMime = mimeMeta.normalizedMime;
+      const audioFormat = mimeMeta.format;
 
       // 1. Check if OpenRouter API Key is configured (uses multimodal Google Gemini 2.5 Flash for Hindi/Hinglish/English)
       if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
         try {
           const timeout = setTimeout(() => requestAbort.abort('timeout'), 12000);
-          const audioFormat = mimeType.includes('wav')
-            ? 'wav'
-            : mimeType.includes('mp3') || mimeType.includes('mpeg')
-            ? 'mp3'
-            : mimeType.includes('ogg')
-            ? 'ogg'
-            : 'webm';
 
           const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
             method: 'POST',
@@ -305,7 +361,7 @@ export function createVoiceRouter(state: AppState): Router {
                   content: [
                     {
                       type: 'text',
-                      text: 'Transcribe this voice audio recording accurately. The speaker is talking to their Windows AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, Chrome me YouTube on karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
+                      text: 'Transcribe this voice audio recording accurately. The speaker is talking to their AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, YouTube open karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
                     },
                     {
                       type: 'input_audio',
@@ -336,6 +392,7 @@ export function createVoiceRouter(state: AppState): Router {
                 rawTranscript: transcript,
                 language,
                 normalizedIntent: normalized,
+                mimeType: cleanMime,
                 provider: 'openrouter_gemini_audio'
               });
               return;
@@ -357,8 +414,8 @@ export function createVoiceRouter(state: AppState): Router {
         try {
           const audioBuffer = Buffer.from(audioBase64, 'base64');
           const formData = new FormData();
-          const blob = new Blob([audioBuffer], { type: mimeType });
-          formData.append('file', blob, 'recording.webm');
+          const blob = new Blob([audioBuffer], { type: cleanMime });
+          formData.append('file', blob, `recording.${mimeMeta.ext}`);
           formData.append('model', 'whisper-1');
           formData.append(
             'prompt',
@@ -385,6 +442,7 @@ export function createVoiceRouter(state: AppState): Router {
               rawTranscript: transcript,
               language,
               normalizedIntent: normalized,
+              mimeType: cleanMime,
               provider: 'openai_whisper'
             });
             return;
@@ -408,7 +466,7 @@ export function createVoiceRouter(state: AppState): Router {
                   parts: [
                     {
                       inlineData: {
-                        mimeType,
+                        mimeType: cleanMime,
                         data: audioBase64
                       }
                     },

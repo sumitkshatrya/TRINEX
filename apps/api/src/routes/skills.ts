@@ -2,11 +2,16 @@ import express from 'express';
 import { z } from 'zod';
 import { AppState } from '../state.js';
 import { SkillDefinition, SkillDefinitionSchema } from '@deskpilot/shared-types';
-import { validateBody } from '../middleware/validation.js';
+import { validateBody, validateParams } from '../middleware/validation.js';
+import { requireRole } from '../middleware/auth.js';
 
 const MarketplaceInstallSchema = z.object({
-  marketplaceSkillId: z.string().min(1, 'marketplaceSkillId is required'),
+  marketplaceSkillId: z.string().min(1, 'marketplaceSkillId is required').max(128),
   skill: SkillDefinitionSchema
+});
+
+const SkillIdParamSchema = z.object({
+  id: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/, 'Invalid skill ID')
 });
 
 export function createSkillsRouter(state: AppState): express.Router {
@@ -21,7 +26,7 @@ export function createSkillsRouter(state: AppState): express.Router {
   });
 
   // 2. Install Skill from Marketplace (registered before :id parameterized routes)
-  router.post('/skills/marketplace/install', validateBody(MarketplaceInstallSchema), (req, res) => {
+  router.post('/skills/marketplace/install', requireRole('operator'), validateBody(MarketplaceInstallSchema), (req, res) => {
     try {
       const { marketplaceSkillId, skill } = req.body as z.infer<typeof MarketplaceInstallSchema>;
 
@@ -54,7 +59,7 @@ export function createSkillsRouter(state: AppState): express.Router {
   });
 
   // 3. Get Single Skill
-  router.get('/skills/:id', (req, res) => {
+  router.get('/skills/:id', validateParams(SkillIdParamSchema), (req, res) => {
     const skill = state.skills.find((s) => s.id === req.params.id);
     if (!skill) {
       return res.status(404).json({ success: false, error: 'Skill not found' });
@@ -63,7 +68,7 @@ export function createSkillsRouter(state: AppState): express.Router {
   });
 
   // 3. Create or Update Custom Skill
-  router.post('/skills', (req, res) => {
+  router.post('/skills', requireRole('operator'), (req, res) => {
     try {
       const parsed = SkillDefinitionSchema.safeParse(req.body);
       if (!parsed.success) {
@@ -105,7 +110,7 @@ export function createSkillsRouter(state: AppState): express.Router {
   });
 
   // 4. Run / Trigger Skill Execution
-  router.post('/skills/:id/run', async (req, res) => {
+  router.post('/skills/:id/run', requireRole('operator'), validateParams(SkillIdParamSchema), async (req, res) => {
     try {
       const skill = state.skills.find((s) => s.id === req.params.id);
       if (!skill) {
@@ -151,9 +156,9 @@ export function createSkillsRouter(state: AppState): express.Router {
   });
 
   // 5. Delete Skill
-  router.delete('/skills/:id', (req, res) => {
+  router.delete('/skills/:id', requireRole('operator'), validateParams(SkillIdParamSchema), (req, res) => {
     try {
-      const targetId = req.params.id;
+      const targetId = String(req.params.id);
       const initialCount = state.skills.length;
       state.skills = state.skills.filter((s) => s.id !== targetId);
 

@@ -51,6 +51,15 @@ export const Settings: React.FC = () => {
   };
 
   const [apiHost, setApiHost] = useState(resolveApiBase() || getDefaultApiHost());
+  const [apiToken, setApiToken] = useState(() => {
+    try {
+      return typeof window !== 'undefined'
+        ? window.localStorage?.getItem('trinex_api_token') || ''
+        : '';
+    } catch {
+      return '';
+    }
+  });
   const [browserVoices, setBrowserVoices] = useState<Array<{ name: string; lang: string }>>([]);
   const defaultWsUrl = apiHost.startsWith('http')
     ? `${apiHost.replace(/^http/, 'ws').replace(/\/+$/, '')}/ws`
@@ -66,6 +75,9 @@ export const Settings: React.FC = () => {
   const [languageMode, setLanguageMode] = useState('hinglish');
   const [speechRate, setSpeechRate] = useState(1.0);
   const [speechVolume, setSpeechVolume] = useState(1.0);
+  const [micSensitivity, setMicSensitivity] = useState(1.0);
+  const [noiseSuppression, setNoiseSuppression] = useState(true);
+  const [echoCancellation, setEchoCancellation] = useState(true);
   const [voiceEnabled, setVoiceEnabled] = useState(true);
   const [greetingEnabled, setGreetingEnabled] = useState(true);
   const [autoGreetingEnabled, setAutoGreetingEnabled] = useState(true);
@@ -87,6 +99,9 @@ export const Settings: React.FC = () => {
 
       setSpeechRate(typeof cfg.speechRate === 'number' ? cfg.speechRate : 1.0);
       setSpeechVolume(typeof cfg.speechVolume === 'number' ? cfg.speechVolume : 1.0);
+      setMicSensitivity(typeof cfg.micSensitivity === 'number' ? cfg.micSensitivity : 1.0);
+      setNoiseSuppression(cfg.noiseSuppression ?? true);
+      setEchoCancellation(cfg.echoCancellation ?? true);
       setVoiceEnabled(cfg.voiceEnabled !== false && !cfg.isMuted);
       setGreetingEnabled(cfg.greetingEnabled !== false);
       setAutoGreetingEnabled(cfg.autoGreetingEnabled !== false);
@@ -159,6 +174,11 @@ export const Settings: React.FC = () => {
         } else {
           window.localStorage.setItem('trinex_api_base', normalizedHost);
         }
+        if (apiToken.trim()) {
+          window.localStorage.setItem('trinex_api_token', apiToken.trim());
+        } else {
+          window.localStorage.removeItem('trinex_api_token');
+        }
         notifyApiBaseChanged();
       }
     } catch {}
@@ -176,6 +196,9 @@ export const Settings: React.FC = () => {
       autoGreetingEnabled,
       speechRate,
       speechVolume,
+      micSensitivity,
+      noiseSuppression,
+      echoCancellation,
       timezoneMode,
       manualTimezone: timezoneMode === 'manual' ? manualTimezone.trim() : undefined,
       detectedTimezone: detectedTz
@@ -557,6 +580,19 @@ export const Settings: React.FC = () => {
                   disabled
                   value={defaultWsUrl}
                   className="w-full min-h-[40px] bg-surface border border-border text-xs rounded-lg px-3 py-2 text-gray-500 font-mono"
+                />
+              </div>
+              <div className="md:col-span-2">
+                <label className="block text-xs text-gray-400 mb-1">
+                  API Bearer Token (Optional — Required if backend sets AUTH_REQUIRED=true or TRINEX_API_TOKEN)
+                </label>
+                <input
+                  type="password"
+                  value={apiToken}
+                  onChange={(e) => setApiToken(e.target.value)}
+                  placeholder="Optional Bearer token for secured TRINEX API..."
+                  autoComplete="off"
+                  className="w-full min-h-[40px] bg-surface-elevated border border-border text-xs rounded-lg px-3 py-2 text-white font-mono focus:outline-none focus:border-accent-violet"
                 />
               </div>
             </div>

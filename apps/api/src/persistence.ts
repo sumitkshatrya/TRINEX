@@ -142,7 +142,19 @@ export class PersistenceManager {
     this.dataDir = customDir || path.resolve(process.cwd(), 'data');
     this.filePath = path.join(this.dataDir, 'deskpilot-store.json');
     this.ensureDirectory();
+    this.cleanupStaleTempFiles();
     this.currentData = this.load();
+  }
+
+  private cleanupStaleTempFiles(): void {
+    try {
+      const entries = fs.readdirSync(this.dataDir);
+      for (const name of entries) {
+        if (name.startsWith('deskpilot-store.json.tmp.')) {
+          fs.unlinkSync(path.join(this.dataDir, name));
+        }
+      }
+    } catch {}
   }
 
   private ensureDirectory(): void {
@@ -289,7 +301,7 @@ export class PersistenceManager {
   }
 
   public saveMissions(missions: Mission[]): void {
-    this.currentData.missions = missions;
+    this.currentData.missions = missions.slice(0, 250);
     this.scheduleSave();
   }
 

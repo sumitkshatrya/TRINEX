@@ -1,10 +1,16 @@
 import { Router } from 'express';
 import { AppState } from '../state.js';
+import { apiMetrics } from '../middleware/request-telemetry.js';
 
 let isShuttingDown = false;
+let wsClientCountProvider: (() => number) | null = null;
 
 export function setShuttingDown(val: boolean) {
   isShuttingDown = val;
+}
+
+export function setWsClientCountProvider(fn: () => number) {
+  wsClientCountProvider = fn;
 }
 
 export function createHealthRouter(state: AppState): Router {
@@ -34,10 +40,28 @@ export function createHealthRouter(state: AppState): Router {
       registeredToolsCount: state.toolRegistry.list().length,
       activeMissionsCount,
       totalMissionsCount: allMissions.length,
+      wsConnectedClients: wsClientCountProvider ? wsClientCountProvider() : 0,
+      metrics: apiMetrics.getSnapshot(),
       memory: {
-        heapUsedMb: Math.round(memUsage.heapUsed / (1024 * 1024) * 100) / 100,
-        heapTotalMb: Math.round(memUsage.heapTotal / (1024 * 1024) * 100) / 100,
-        rssMb: Math.round(memUsage.rss / (1024 * 1024) * 100) / 100
+        heapUsedMb: Math.round((memUsage.heapUsed / (1024 * 1024)) * 100) / 100,
+        heapTotalMb: Math.round((memUsage.heapTotal / (1024 * 1024)) * 100) / 100,
+        rssMb: Math.round((memUsage.rss / (1024 * 1024)) * 100) / 100
+      },
+      timestamp: new Date().toISOString()
+    });
+  });
+
+  // Observability & Performance Metrics Endpoint
+  router.get('/metrics', (req, res) => {
+    const memUsage = process.memoryUsage();
+    res.json({
+      success: true,
+      uptimeSeconds: Math.floor(process.uptime()),
+      wsConnectedClients: wsClientCountProvider ? wsClientCountProvider() : 0,
+      requests: apiMetrics.getSnapshot(),
+      memory: {
+        heapUsedMb: Math.round((memUsage.heapUsed / (1024 * 1024)) * 100) / 100,
+        rssMb: Math.round((memUsage.rss / (1024 * 1024)) * 100) / 100
       },
       timestamp: new Date().toISOString()
     });

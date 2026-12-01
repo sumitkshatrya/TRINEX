@@ -151,6 +151,9 @@ function createDefaultConfig(userId = 'default'): VoiceConfig {
     autoGreetingEnabled: true,
     speechRate: 1.0,
     speechVolume: 1.0,
+    micSensitivity: 1.0,
+    noiseSuppression: true,
+    echoCancellation: true,
     timezoneMode: 'auto',
     updatedAt: new Date().toISOString()
   };
@@ -367,6 +370,71 @@ export class AudioPlaybackManager {
     return this.activeSpokenText;
   }
 
+  public isWithinEchoCooldown(cooldownMs = 420): boolean {
+    if (this.isCurrentlySpeaking()) return true;
+    return this.lastSpokenAt > 0 && Date.now() - this.lastSpokenAt < cooldownMs;
+  }
+
+  public async unlockAudioOutput(): Promise<boolean> {
+    try {
+      if (!this.sharedChimeContext || this.sharedChimeContext.state === 'closed') {
+        const created = this.adapter.createAudioContext?.() || null;
+        if (created) this.sharedChimeContext = created;
+      }
+      if (this.sharedChimeContext && this.sharedChimeContext.state === 'suspended') {
+        await this.sharedChimeContext.resume();
+      }
+      const synth = this.adapter.speechSynthesis as any;
+      if (synth && synth.paused && typeof synth.resume === 'function') {
+        synth.resume();
+      }
+      return !this.sharedChimeContext || this.sharedChimeContext.state === 'running';
+    } catch {
+      return false;
+    }
+  }
+
+  public getDeviceVoiceAvailability(): {
+    speechSynthesisSupported: boolean;
+    femaleAvailable: boolean;
+    trinexMaleAvailable: boolean;
+    femaleVoiceName: string | null;
+    trinexVoiceName: string | null;
+    totalDeviceVoices: number;
+  } {
+    const synth = this.adapter.speechSynthesis;
+    const voices = synth ? synth.getVoices() || [] : [];
+    const cloudAvailable = Boolean(
+      this.catalog?.availableProviders?.includes('elevenlabs') ||
+        this.catalog?.availableProviders?.includes('openai_tts')
+    );
+    const sapiAvailable = Boolean(this.catalog?.availableProviders?.includes('windows_sapi'));
+    const femaleChoice = selectBestWebSpeechVoice(voices, 'female', this.config.femaleVoiceId);
+    const maleChoice = selectBestWebSpeechVoice(voices, 'trinex', this.config.trinexVoiceId);
+
+    return {
+      speechSynthesisSupported: Boolean(synth),
+      femaleAvailable: Boolean(femaleChoice || cloudAvailable || sapiAvailable),
+      trinexMaleAvailable: Boolean(maleChoice || cloudAvailable || sapiAvailable),
+      femaleVoiceName: femaleChoice?.name || (cloudAvailable ? 'Cloud Neural Female' : null),
+      trinexVoiceName: maleChoice?.name || (cloudAvailable ? 'Cloud Neural TRINEX' : null),
+      totalDeviceVoices: voices.length
+    };
+  }
+
+  private getAuthHeaders(extra: Record<string, string> = {}): Record<string, string> {
+    const headers: Record<string, string> = { ...extra };
+    try {
+      const token =
+        this.adapter.storage?.getItem('trinex_api_token')?.trim() ||
+        (typeof window !== 'undefined' ? window.localStorage?.getItem('trinex_api_token')?.trim() : '');
+      if (token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+    } catch {}
+    return headers;
+  }
+
   public isLikelySelfEcho(transcript: string): boolean {
     const cleanTranscript = transcript
       .toLowerCase()
@@ -448,7 +516,8 @@ export class AudioPlaybackManager {
     if (!isRemoteStaticHostWithoutApi(apiBase)) {
       try {
         const res = await this.adapter.fetchFn(
-          `${apiBase}/api/v1/voice/config?userId=${encodeURIComponent(userId)}`
+          `${apiBase}/api/v1/voice/config?userId=${encodeURIComponent(userId)}`,
+          { headers: this.getAuthHeaders() }
         );
         if (res.ok) {
           const data = await res.json();
@@ -511,7 +580,7 @@ export class AudioPlaybackManager {
         `${this.adapter.getApiBase()}/api/v1/voice/select`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             userId: this.config.userId,
             voice,
@@ -569,7 +638,7 @@ export class AudioPlaybackManager {
         `${this.adapter.getApiBase()}/api/v1/voice/config`,
         {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             userId: this.config.userId,
             isMuted: muted,
@@ -611,6 +680,10 @@ export class AudioPlaybackManager {
     autoGreetingEnabled?: boolean;
     speechRate?: number;
     speechVolume?: number;
+    micSensitivity?: number;
+    noiseSuppression?: boolean;
+    echoCancellation?: boolean;
+    preferredMicDeviceId?: string;
     timezoneMode?: 'auto' | 'manual';
     manualTimezone?: string;
     detectedTimezone?: string;
@@ -659,7 +732,7 @@ export class AudioPlaybackManager {
         `${this.adapter.getApiBase()}/api/v1/voice/config`,
         {
           method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
+          headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({
             userId: this.config.userId,
             ...patch,
@@ -892,7 +965,7 @@ export class AudioPlaybackManager {
           `${this.adapter.getApiBase()}/api/v1/voice/stop`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ userId: this.config.userId, reason }),
             keepalive: true
           }
@@ -1054,7 +1127,7 @@ export class AudioPlaybackManager {
           `${this.adapter.getApiBase()}/api/v1/voice/speak`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               userId: this.config.userId,
               text: cleanText,
@@ -1157,7 +1230,7 @@ export class AudioPlaybackManager {
           `${this.adapter.getApiBase()}/api/v1/voice/speak`,
           {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: this.getAuthHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({
               userId: this.config.userId,
               text: cleanText,

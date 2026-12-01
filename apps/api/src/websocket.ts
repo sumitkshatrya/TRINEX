@@ -1,14 +1,18 @@
 import { WebSocketServer, WebSocket } from 'ws';
-import { Server } from 'node:http';
+import { IncomingMessage, Server } from 'node:http';
 import { WsEventNames, WsMessage } from '@deskpilot/shared-types';
 import { AppState } from './state.js';
+import { resolveAuthContext } from './middleware/auth.js';
 
 export class WebSocketManager {
   private wss: WebSocketServer | null = null;
   private clients: Set<WebSocket> = new Set();
   private pingInterval: NodeJS.Timeout | null = null;
+  private originChecker: ((origin: string) => boolean) | null = null;
 
-  constructor(private state: AppState) {
+  constructor(private state: AppState, originChecker?: (origin: string) => boolean) {
+    this.originChecker = originChecker || null;
+
     // Listen to mission engine events and broadcast
     this.state.missionEngine.onEvent((event, mission, step) => {
       this.broadcast(event, { mission, step });
@@ -23,7 +27,6 @@ export class WebSocketManager {
         });
       }
 
-      // Update Orb state based on mission status
       let orbState = 'idle';
       switch (mission?.status) {
         case 'planning':
@@ -57,11 +60,34 @@ export class WebSocketManager {
     });
   }
 
-  public attach(server: Server): void {
-    this.wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+  public getConnectedClientCount(): number {
+    return this.clients.size;
+  }
 
-    this.wss.on('connection', (ws: WebSocket & { isAlive?: boolean }) => {
+  public attach(server: Server): void {
+    this.wss = new WebSocketServer({
+      server,
+      path: '/ws',
+      maxPayload: 64 * 1024,
+      verifyClient: (info: { origin: string; req: IncomingMessage }, done) => {
+        const origin = info.origin;
+        if (origin && origin !== 'null' && this.originChecker && !this.originChecker(origin)) {
+          done(false, 403, 'Origin not allowed');
+          return;
+        }
+        const authResult = resolveAuthContext(info.req);
+        if (!authResult.valid) {
+          done(false, 401, authResult.error || 'Unauthorized WebSocket connection');
+          return;
+        }
+        (info.req as any).__wsAuth = authResult.context;
+        done(true);
+      }
+    });
+
+    this.wss.on('connection', (ws: WebSocket & { isAlive?: boolean; userId?: string }, req) => {
       ws.isAlive = true;
+      ws.userId = (req as any).__wsAuth?.userId || 'default';
       this.clients.add(ws);
 
       ws.on('pong', () => {
@@ -98,6 +124,10 @@ export class WebSocketManager {
         socket.ping();
       }
     }, 30000);
+
+    if (this.pingInterval.unref) {
+      this.pingInterval.unref();
+    }
 
     this.wss.on('close', () => {
       if (this.pingInterval) {

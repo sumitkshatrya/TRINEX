@@ -6,7 +6,8 @@ import {
   Play,
   FileCheck,
   Terminal,
-  Trash2
+  Trash2,
+  RotateCcw
 } from 'lucide-react';
 import { Mission } from '@deskpilot/shared-types';
 
@@ -158,26 +159,60 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                   </button>
                 )}
 
-                {(current.status === 'planning' || current.status === 'failed') && (
+                {(current.status === 'planning' || current.status === 'failed' || current.status === 'cancelled') && (
                   <button
                     type="button"
                     onClick={() => onRunMission(current.id)}
-                    className="min-h-[38px] px-4 py-1.5 rounded-lg bg-accent-violet hover:bg-violet-600 text-xs font-medium text-white flex items-center gap-1.5 transition"
+                    className="min-h-[38px] px-4 py-1.5 rounded-lg bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-xs font-medium text-white flex items-center gap-1.5 transition"
                   >
-                    <Play className="w-3.5 h-3.5 fill-current" />
-                    <span>Execute Mission</span>
+                    {current.status === 'failed' || current.status === 'cancelled' ? (
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                    )}
+                    <span>
+                      {current.status === 'failed' || current.status === 'cancelled'
+                        ? 'Retry Mission'
+                        : 'Execute Mission'}
+                    </span>
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Expected Outcome Pill */}
-            <div className="p-3 rounded-lg bg-surface-elevated/70 border border-border text-xs flex items-start sm:items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-accent-cyan flex-shrink-0 mt-0.5 sm:mt-0" />
-              <span className="text-gray-300 break-words">
-                <strong className="text-white">Expected Outcome:</strong> {current.expectedOutcome}
-              </span>
-            </div>
+            {/* Real-Time Task Progress Bar & Expected Outcome */}
+            {(() => {
+              const totalSteps = current.steps.length || 1;
+              const doneSteps = current.steps.filter((s) => s.status === 'completed').length;
+              const pct = Math.round((doneSteps / totalSteps) * 100);
+              return (
+                <div className="p-3 rounded-lg bg-surface-elevated/70 border border-border text-xs space-y-2">
+                  <div className="flex items-start sm:items-center justify-between gap-2">
+                    <div className="flex items-start sm:items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-accent-cyan flex-shrink-0 mt-0.5 sm:mt-0" />
+                      <span className="text-gray-300 break-words">
+                        <strong className="text-white">Expected Outcome:</strong> {current.expectedOutcome}
+                      </span>
+                    </div>
+                    <span className="font-mono text-[11px] text-emerald-300 shrink-0">
+                      {doneSteps}/{totalSteps} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-background overflow-hidden">
+                    <div
+                      className={`h-full transition-all duration-300 ${
+                        current.status === 'failed'
+                          ? 'bg-rose-500'
+                          : current.status === 'awaiting_approval'
+                          ? 'bg-amber-400'
+                          : 'bg-gradient-to-r from-emerald-400 to-cyan-400'
+                      }`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* View Tabs */}
             <div className="flex flex-wrap gap-2 pt-2 border-t border-border/40">
@@ -303,6 +338,13 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                             Approve Action
                           </button>
                         </div>
+                      </div>
+                    )}
+
+                    {/* Step Error Reporting */}
+                    {step.error && (
+                      <div className="mt-3 p-3 rounded-lg bg-rose-950/40 border border-rose-500/40 font-mono text-[11px] text-rose-200 break-words">
+                        Error: {step.error}
                       </div>
                     )}
 

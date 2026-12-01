@@ -23,7 +23,9 @@ import {
   MemoryEntry,
   AuditLogEntry,
   OrbState,
-  WsMessage
+  WsMessage,
+  CommandExecutionResult,
+  CommandSource
 } from '@deskpilot/shared-types';
 
 export function resolveApiBase(): string {
@@ -80,7 +82,16 @@ export function notifyApiBaseChanged(): void {
 
 export const API_BASE = resolveApiBase();
 
-export const apiFetch = (url: string, init?: RequestInit) => {
+export function getStoredApiToken(): string {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem('trinex_api_token')?.trim() || '';
+    }
+  } catch {}
+  return '';
+}
+
+export const apiFetch = (url: string, init: RequestInit = {}) => {
   const base = resolveApiBase();
   if (!base && isRemoteStaticHostWithoutBackend() && url.startsWith('/')) {
     return Promise.resolve(
@@ -94,7 +105,12 @@ export const apiFetch = (url: string, init?: RequestInit) => {
     );
   }
   const target = url.startsWith('/') ? `${base}${url}` : url;
-  return fetch(target, init);
+  const token = getStoredApiToken();
+  const headers = new Headers(init.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  return fetch(target, { ...init, headers });
 };
 
 export const App: React.FC = () => {
@@ -114,6 +130,7 @@ export const App: React.FC = () => {
   const [apiBase, setApiBase] = useState<string>(() => resolveApiBase());
   const [backendStatus, setBackendStatus] = useState<'connecting' | 'online' | 'offline'>('connecting');
   const [executionMode, setExecutionMode] = useState<'local_desktop' | 'cloud_global'>('local_desktop');
+  const [registeredToolsCount, setRegisteredToolsCount] = useState<number>(0);
   const [pendingClientUrls, setPendingClientUrls] = useState<string[]>([]);
   const selectedMissionIdRef = useRef<string | null>(null);
   selectedMissionIdRef.current = selectedMission?.id || null;
@@ -121,38 +138,54 @@ export const App: React.FC = () => {
   const handledClientActionKeysRef = useRef<Set<string>>(new Set());
   const recentlyOpenedUrlsRef = useRef<Map<string, number>>(new Map());
 
-  const executeClientAction = useCallback((action: { type?: string; url?: string } | undefined, dedupKey: string) => {
-    if (!action || action.type !== 'open_url' || !action.url) return;
-    if (!/^https?:\/\//i.test(action.url)) return;
-    if (handledClientActionKeysRef.current.has(dedupKey)) return;
-    handledClientActionKeysRef.current.add(dedupKey);
-
-    const lastOpenedAt = recentlyOpenedUrlsRef.current.get(action.url) || 0;
-    if (Date.now() - lastOpenedAt < 5000) return;
-
-    const nativeBridge = (window as any).trinexNative;
-    if (nativeBridge && typeof nativeBridge.openExternal === 'function') {
-      recentlyOpenedUrlsRef.current.set(action.url, Date.now());
-      nativeBridge.openExternal(action.url);
-      return;
-    }
-
-    try {
-      // Omit 'noopener' in windowFeatures so browsers return the Window reference (otherwise spec forces null)
-      const opened = window.open(action.url, '_blank');
-      if (opened) {
-        try {
-          opened.opener = null;
-        } catch {}
-        recentlyOpenedUrlsRef.current.set(action.url, Date.now());
-        setPendingClientUrls((prev) => prev.filter((u) => u !== action.url));
-      } else {
-        setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+  const executeClientAction = useCallback(
+    (
+      action: { type?: string; url?: string } | undefined,
+      dedupKey: string
+    ): { opened: boolean; popupBlocked: boolean; via?: 'electron_native' | 'window_open' } => {
+      if (!action || action.type !== 'open_url' || !action.url) {
+        return { opened: false, popupBlocked: false };
       }
-    } catch {
-      setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
-    }
-  }, []);
+      if (!/^https?:\/\//i.test(action.url)) {
+        return { opened: false, popupBlocked: false };
+      }
+      if (handledClientActionKeysRef.current.has(dedupKey)) {
+        return { opened: true, popupBlocked: false };
+      }
+      handledClientActionKeysRef.current.add(dedupKey);
+
+      const lastOpenedAt = recentlyOpenedUrlsRef.current.get(action.url) || 0;
+      if (Date.now() - lastOpenedAt < 4000) {
+        return { opened: true, popupBlocked: false };
+      }
+
+      const nativeBridge = (window as any).trinexNative;
+      if (nativeBridge && typeof nativeBridge.openExternal === 'function') {
+        recentlyOpenedUrlsRef.current.set(action.url, Date.now());
+        nativeBridge.openExternal(action.url);
+        return { opened: true, popupBlocked: false, via: 'electron_native' };
+      }
+
+      try {
+        // Omit 'noopener' in windowFeatures so browsers return the Window reference (otherwise spec forces null)
+        const opened = window.open(action.url, '_blank');
+        if (opened) {
+          try {
+            opened.opener = null;
+          } catch {}
+          recentlyOpenedUrlsRef.current.set(action.url, Date.now());
+          setPendingClientUrls((prev) => prev.filter((u) => u !== action.url));
+          return { opened: true, popupBlocked: false, via: 'window_open' };
+        }
+        setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+        return { opened: false, popupBlocked: true, via: 'window_open' };
+      } catch {
+        setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+        return { opened: false, popupBlocked: true, via: 'window_open' };
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     const syncApiBase = () => {
@@ -280,30 +313,45 @@ export const App: React.FC = () => {
   const handleWsMessageRef = useRef(handleWsMessage);
   handleWsMessageRef.current = handleWsMessage;
 
-  // 1. WebSocket Connection Setup
+  // 1. WebSocket Connection Setup with exponential backoff + online/visibility recovery
   useEffect(() => {
     let ws: WebSocket | null = null;
     let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
     let disposed = false;
+    let attempt = 0;
+
+    const scheduleReconnect = () => {
+      if (disposed || reconnectTimeout) return;
+      const delayMs = Math.min(15000, Math.round(1500 * Math.pow(1.6, attempt)));
+      attempt = Math.min(attempt + 1, 6);
+      reconnectTimeout = setTimeout(() => {
+        reconnectTimeout = null;
+        connectWs();
+      }, delayMs);
+    };
 
     const connectWs = () => {
       if (disposed) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
       try {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        // Connect directly to backend on port 4000 in dev mode, Electron file protocol, or configured remote endpoint
         const base = apiBase || resolveApiBase();
         if (!base && isRemoteStaticHostWithoutBackend()) {
-          console.info(
-            '[WebSocket] Hosted UI mode: configure Backend API Base URL in Settings (or open with ?api=https://your-backend) to connect live WebSocket.'
-          );
           return;
         }
-        const wsUrl = base
+        const rawWsUrl = base
           ? `${base.replace(/^http/, 'ws')}/ws`
           : `${protocol}//${window.location.host}/ws`;
+        const token = getStoredApiToken();
+        const wsUrl = token
+          ? `${rawWsUrl}${rawWsUrl.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`
+          : rawWsUrl;
         ws = new WebSocket(wsUrl);
 
         ws.onopen = () => {
+          attempt = 0;
           console.log('[WebSocket] Connected to TRINEX AI backend');
         };
 
@@ -317,25 +365,33 @@ export const App: React.FC = () => {
         };
 
         ws.onclose = () => {
-          if (!disposed) {
-            reconnectTimeout = setTimeout(connectWs, 3000);
-          }
+          ws = null;
+          scheduleReconnect();
         };
 
         ws.onerror = () => {
           ws?.close();
         };
       } catch {
-        if (!disposed) {
-          reconnectTimeout = setTimeout(connectWs, 3000);
-        }
+        scheduleReconnect();
+      }
+    };
+
+    const onNetworkOrVisibility = () => {
+      if (document.visibilityState === 'visible' && (!ws || ws.readyState === WebSocket.CLOSED)) {
+        attempt = 0;
+        connectWs();
       }
     };
 
     connectWs();
+    window.addEventListener('online', onNetworkOrVisibility);
+    document.addEventListener('visibilitychange', onNetworkOrVisibility);
     return () => {
       disposed = true;
       if (reconnectTimeout) clearTimeout(reconnectTimeout);
+      window.removeEventListener('online', onNetworkOrVisibility);
+      document.removeEventListener('visibilitychange', onNetworkOrVisibility);
       ws?.close();
     };
   }, [apiBase]);
@@ -351,6 +407,7 @@ export const App: React.FC = () => {
         if (!cancelled && res.ok) {
           const health = await res.json();
           setBackendStatus('online');
+          setRegisteredToolsCount(Number(health.registeredToolsCount) || 0);
           setExecutionMode(
             health.executionMode === 'cloud_global' || health.platform !== 'win32'
               ? 'cloud_global'
@@ -390,38 +447,110 @@ export const App: React.FC = () => {
     };
   }, [apiBase, fetchApps, fetchAuditLogs, fetchMemories, fetchMissions, fetchPermissions, fetchProcesses, fetchResources]);
 
-  // 3. User Actions Handlers
-  const handleSubmitPrompt = async (prompt: string, options?: { fromVoice?: boolean }) => {
-    if (executionMode === 'cloud_global' && !options?.fromVoice) {
+  // 3. Unified Command Execution Pipeline (Execute button, Voice, Keyboard, UI Actions)
+  const handleSubmitPrompt = async (
+    prompt: string,
+    options?: { fromVoice?: boolean; source?: CommandSource }
+  ): Promise<CommandExecutionResult | null> => {
+    const source: CommandSource =
+      options?.source || (options?.fromVoice ? 'voice' : 'execute_button');
+
+    // Preserve trusted user-gesture context for mouse/keyboard browser navigation in cloud mode
+    // ONLY when permissions are active and emergency stop is NOT tripped.
+    const clientHandledActions: Array<{
+      url: string;
+      opened: boolean;
+      popupBlocked?: boolean;
+      via?: 'electron_native' | 'window_open';
+    }> = [];
+
+    const hasNavPermission =
+      !isEmergencyStopActive &&
+      (preAuthorizedScopes.includes('browser:navigate') ||
+        preAuthorizedScopes.includes('apps:launch'));
+
+    if (executionMode === 'cloud_global' && source !== 'voice' && hasNavPermission) {
       const syncUrls = resolveClientLaunchUrls(prompt);
       for (const url of syncUrls) {
-        executeClientAction({ type: 'open_url', url }, `sync_${url}_${Date.now()}`);
+        const outcome = executeClientAction({ type: 'open_url', url }, `sync_${url}_${Date.now()}`);
+        clientHandledActions.push({
+          url,
+          opened: outcome.opened,
+          popupBlocked: outcome.popupBlocked,
+          via: outcome.via
+        });
       }
     }
+
     setOrbState('planning');
     try {
-      const res = await apiFetch('/api/v1/missions', {
+      const res = await apiFetch('/api/v1/commands/execute', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, autoStart: true })
+        body: JSON.stringify({
+          input: prompt,
+          source,
+          clientHandledActions
+        })
       });
       const data = await res.json();
-      if (res.ok && data.success) {
-        if (data.mission?.id) {
+      const cmd: CommandExecutionResult | null = data.command || null;
+
+      if (data.mission) {
+        if (data.mission.id) {
           activeSessionMissionIdsRef.current.add(data.mission.id);
         }
         setSelectedMission(data.mission);
-        setCurrentSection('mission_control');
-        fetchMissions();
-        // Poll briefly in case WebSocket is still reconnecting on cloud cold-start
+      }
+
+      if (cmd?.clientActions?.length) {
+        for (const act of cmd.clientActions) {
+          if (act.type === 'navigate_section' && act.section) {
+            setCurrentSection(act.section as NavSection);
+          } else if (act.type === 'open_url' && act.url) {
+            const outcome = executeClientAction(
+              { type: 'open_url', url: act.url },
+              `cmd_${cmd.commandId}_${act.url}`
+            );
+            // Report client popup outcome back to orchestrator so verification evidence is truthful
+            const verifyRes = await apiFetch(`/api/v1/commands/${cmd.commandId}/verify-client`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: act.url,
+                opened: outcome.opened,
+                popupBlocked: outcome.popupBlocked
+              })
+            });
+            if (verifyRes.ok) {
+              const verifiedData = await verifyRes.json();
+              if (verifiedData.command) {
+                Object.assign(cmd, verifiedData.command);
+              }
+            }
+          }
+        }
+      }
+
+      if (res.ok && data.success) {
+        if (cmd?.intent !== 'browser_navigation' && cmd?.intent !== 'voice_conversation' && data.mission) {
+          setCurrentSection('mission_control');
+        }
+        setOrbState(cmd?.status === 'awaiting_approval' ? 'awaiting_approval' : 'completed');
+        void fetchMissions();
+        void fetchAuditLogs();
         setTimeout(() => void fetchMissions(), 800);
-        setTimeout(() => void fetchMissions(), 2200);
+        setTimeout(() => setOrbState('idle'), 2500);
       } else {
         setOrbState('failed');
+        void fetchMissions();
+        void fetchAuditLogs();
       }
+      return cmd;
     } catch (err) {
       console.error(err);
       setOrbState('failed');
+      return null;
     }
   };
 
@@ -778,6 +907,12 @@ export const App: React.FC = () => {
                 setCurrentSection('mission_control');
               }}
               onDeleteMission={handleDeleteMission}
+              onNavigateSection={setCurrentSection}
+              backendStatus={backendStatus}
+              executionMode={executionMode}
+              registeredToolsCount={registeredToolsCount}
+              discoveredAppsCount={discoveredApps.length}
+              isEmergencyStopActive={isEmergencyStopActive}
             />
           )}
 

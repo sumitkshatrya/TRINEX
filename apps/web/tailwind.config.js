@@ -7,13 +7,13 @@ export default {
   theme: {
     extend: {
       colors: {
-        background: '#0a0c10',
-        surface: '#11141c',
-        'surface-elevated': '#181c26',
-        border: '#222838',
-        'border-light': '#2d354a',
+        background: '#070a0f',
+        surface: '#0d121a',
+        'surface-elevated': '#141b26',
+        border: '#1e293b',
+        'border-light': '#2d3b52',
         accent: {
-          violet: '#8b5cf6',
+          violet: '#10b981', // Emerald primary accent for futuristic OS theme (preserves utility class names)
           cyan: '#06b6d4',
           emerald: '#10b981',
           rose: '#f43f5e',

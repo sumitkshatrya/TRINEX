@@ -16,10 +16,12 @@ import { registerResearcherAgentTools } from '@deskpilot/researcher-agent';
 import { AuditLogEntry, MemoryEntry, SkillDefinition } from '@deskpilot/shared-types';
 import { PersistenceManager } from './persistence.js';
 import { BackendVoiceSessionManager } from './services/voice-session-manager.js';
+import { CommandOrchestrator } from './services/command-orchestrator.js';
 
 export class AppState {
   public persistence: PersistenceManager;
   public voiceSessionManager: BackendVoiceSessionManager;
+  public commandOrchestrator!: CommandOrchestrator;
   public toolRegistry: ToolRegistry;
   public permissionEngine: PermissionEngine;
   public missionEngine: MissionEngine;
@@ -171,6 +173,8 @@ export class AppState {
     if (!isTestEnv) {
       void this.appScanner.scan(false).catch(() => {});
     }
+
+    this.commandOrchestrator = new CommandOrchestrator(this);
   }
 
   public registerSkillAsTool(skill: SkillDefinition): void {

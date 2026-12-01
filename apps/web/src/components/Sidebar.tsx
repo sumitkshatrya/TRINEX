@@ -93,9 +93,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Brand Header */}
         <div className="p-4 sm:p-5 flex items-center justify-between gap-3 border-b border-border/50 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-tr from-violet-600/90 via-cyan-500/80 to-emerald-400/80 p-0.5 shadow-lg shadow-cyan-500/20">
+            <div className="w-9 h-9 shrink-0 rounded-xl bg-gradient-to-tr from-emerald-500/90 via-cyan-500/80 to-teal-400/80 p-0.5 shadow-lg shadow-emerald-500/20">
               <div className="w-full h-full rounded-[10px] bg-background flex items-center justify-center">
-                <Sparkles className="w-4 h-4 text-accent-cyan" />
+                <Sparkles className="w-4 h-4 text-emerald-400" />
               </div>
             </div>
             <div className="min-w-0">
@@ -132,16 +132,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => handleSelect(item.id)}
-                className={`w-full min-h-[42px] flex items-center justify-between px-3.5 py-2.5 rounded-lg text-xs font-medium transition-all duration-200 ${
+                className={`w-full min-h-[44px] flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-medium transition-all duration-200 ${
                   isActive
-                    ? 'bg-accent-violet/15 text-accent-violet border border-accent-violet/30 shadow-sm'
-                    : 'text-gray-400 hover:text-gray-200 hover:bg-surface-elevated'
+                    ? 'bg-gradient-to-r from-emerald-500/15 to-cyan-500/10 text-emerald-300 border border-emerald-500/35 shadow-sm shadow-emerald-500/10'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-surface-elevated/80'
                 }`}
               >
                 <div className="flex items-center gap-3 min-w-0">
                   <Icon
                     className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-accent-violet' : 'text-gray-400'
+                      isActive ? 'text-emerald-400' : 'text-slate-400'
                     }`}
                   />
                   <span className="truncate">{item.label}</span>
