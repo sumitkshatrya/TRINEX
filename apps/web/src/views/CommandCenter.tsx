@@ -35,6 +35,8 @@ interface CommandCenterProps {
   onSelectMission: (mission: Mission) => void;
   onDeleteMission?: (id: string) => Promise<void>;
   onNavigateSection?: (section: NavSection) => void;
+  isVoiceStudioOpen?: boolean;
+  onVoiceStudioOpenChange?: (open: boolean) => void;
   backendStatus?: 'connecting' | 'online' | 'offline';
   executionMode?: 'local_desktop' | 'cloud_global';
   registeredToolsCount?: number;
@@ -49,6 +51,8 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
   onSelectMission,
   onDeleteMission,
   onNavigateSection,
+  isVoiceStudioOpen,
+  onVoiceStudioOpenChange,
   backendStatus = 'online',
   executionMode = 'local_desktop',
   registeredToolsCount = 0,
@@ -82,7 +86,14 @@ export const CommandCenter: React.FC<CommandCenterProps> = ({
     submitCommand
   } = voiceAgent;
 
-  const [showVoiceStudio, setShowVoiceStudio] = useState(false);
+  const [internalShowVoiceStudio, setInternalShowVoiceStudio] = useState(false);
+  const showVoiceStudio =
+    typeof isVoiceStudioOpen === 'boolean' ? isVoiceStudioOpen : internalShowVoiceStudio;
+  const setShowVoiceStudio = (next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(showVoiceStudio) : next;
+    setInternalShowVoiceStudio(resolved);
+    onVoiceStudioOpenChange?.(resolved);
+  };
 
   const isVoiceFeedbackEnabled =
     !voiceSnapshot.config.isMuted && voiceSnapshot.config.voiceEnabled !== false;

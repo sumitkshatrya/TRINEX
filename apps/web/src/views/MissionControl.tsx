@@ -319,7 +319,7 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                         <div className="flex items-start sm:items-center gap-2 text-xs text-amber-200 min-w-0">
                           <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5 sm:mt-0" />
                           <span>
-                            This action requires explicit user authorization before execution.
+                            Requires authorization — say &quot;approve&quot; / &quot;haan kar do&quot; or &quot;reject&quot; by voice, or click below.
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -360,7 +360,7 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                         </pre>
                         {typeof (step.result.output as any)?.openUrl === 'string' &&
                           /^https?:\/\//i.test((step.result.output as any).openUrl) && (
-                            <div className="pt-2">
+                            <div className="pt-2 flex flex-wrap items-center gap-2">
                               <a
                                 href={(step.result.output as any).openUrl}
                                 target="_blank"
@@ -369,6 +369,9 @@ export const MissionControl: React.FC<MissionControlProps> = ({
                               >
                                 Open {(step.result.output as any).openUrl}
                               </a>
+                              <span className="text-[10px] text-slate-400">
+                                Zero-Click active (or say &quot;open here&quot;)
+                              </span>
                             </div>
                           )}
                       </div>

@@ -33,7 +33,26 @@ export type VoiceControlCommand =
   | { type: 'mute_voice' }
   | { type: 'resume_voice' }
   | { type: 'navigate_section'; section: AppNavSection; label: string }
-  | { type: 'app_action'; action: 'emergency_stop' | 'emergency_reset' | 'refresh_apps' | 'clear_missions' | 'delete_latest_mission' | 'approve_pending' | 'reject_pending' | 'run_latest_mission' }
+  | {
+      type: 'app_action';
+      action:
+        | 'emergency_stop'
+        | 'emergency_reset'
+        | 'refresh_apps'
+        | 'clear_missions'
+        | 'delete_latest_mission'
+        | 'approve_pending'
+        | 'reject_pending'
+        | 'run_latest_mission'
+        | 'cancel_mission'
+        | 'restart_voice'
+        | 'open_voice_studio'
+        | 'close_voice_studio'
+        | 'open_pending_url'
+        | 'dismiss_pending_url'
+        | 'enable_zero_click_nav'
+        | 'disable_zero_click_nav';
+    }
   | { type: 'add_memory'; content: string };
 
 export interface WebSpeechVoiceLike {
@@ -190,7 +209,11 @@ export class VoiceCommandParser {
    */
   public static parse(
     input: string,
-    options: { awaitingSelection?: boolean } = {}
+    options: {
+      awaitingSelection?: boolean;
+      hasPendingApproval?: boolean;
+      hasPendingPopup?: boolean;
+    } = {}
   ): VoiceControlCommand | null {
     if (!input || !input.trim()) return null;
     const clean = input
@@ -200,6 +223,38 @@ export class VoiceCommandParser {
       .trim();
 
     if (!clean) return null;
+
+    // Strip optional wake word prefix early so wake-word-prefixed control commands parse consistently
+    const withoutWake = clean
+      .replace(/^(?:hey|hay|hi|high|hair|hear|hello|suno|ok|okay)?\s*(?:trinex|trinax|trainex|trimex|trynex|trinx|trenex|trinox)\s+/i, '')
+      .trim();
+
+    // Pending blocked-popup controls via voice (zero-click navigation)
+    if (
+      /\b(open here|open in this tab|open in same tab|same tab|same tab mein kholo|same tab me kholo|yahi kholo|yahi open karo|issi tab me kholo|open link|open pending|redirect karo)\b/.test(
+        withoutWake
+      ) ||
+      (options.hasPendingPopup &&
+        /^(?:open|open it|kholo|haan|yes|haan kholo|karo|launch|go)$/.test(withoutWake))
+    ) {
+      return { type: 'app_action', action: 'open_pending_url' };
+    }
+    if (
+      /\b(cancel redirect|stay here|yahi ruko|dismiss popup|dont redirect|do not redirect)\b/.test(
+        withoutWake
+      ) ||
+      (options.hasPendingPopup && /^(?:cancel|ruko|stay|nahi|mat kholo)$/.test(withoutWake))
+    ) {
+      return { type: 'app_action', action: 'dismiss_pending_url' };
+    }
+
+    // Zero-click auto-redirect preference toggles via voice
+    if (/\b(enable|start|turn on|activate)\s+(zero click|auto redirect|same tab fallback)\b/.test(withoutWake) || /\b(zero click|auto redirect)\s+(on|chalu|enable)\s*(karo)?\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'enable_zero_click_nav' };
+    }
+    if (/\b(disable|stop|turn off)\s+(zero click|auto redirect|same tab fallback)\b/.test(withoutWake) || /\b(zero click|auto redirect)\s+(off|band|disable)\s*(karo)?\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'disable_zero_click_nav' };
+    }
 
     // Stop speaking
     if (
@@ -270,17 +325,21 @@ export class VoiceCommandParser {
       }
     }
 
-    // Strip optional wake word prefix for section/action commands (including common STT variants)
-    const withoutWake = clean
-      .replace(/^(?:hey|hay|hi|high|hair|hear|hello|suno|ok|okay)?\s*(?:trinex|trinax|trainex|trimex|trynex|trinx|trenex|trinox)\s+/i, '')
-      .trim();
-
-    // Emergency Stop / Reset
+    // Emergency Stop / Reset & Voice Session Controls
     if (/\b(emergency stop|halt everything|stop everything|sab band karo)\b/.test(withoutWake)) {
       return { type: 'app_action', action: 'emergency_stop' };
     }
     if (/\b(reset emergency|resume operations|emergency stop hatao|emergency reset)\b/.test(withoutWake)) {
       return { type: 'app_action', action: 'emergency_reset' };
+    }
+    if (/\b(restart|reset|reload)\s+(voice|mic|microphone|listening)\b/.test(withoutWake) || /\b(voice|mic)\s+(restart|reset)\s*(karo)?\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'restart_voice' };
+    }
+    if (/\b(open|show|launch)\s+(the\s+)?voice studio\b/.test(withoutWake) || /\bvoice studio\s+(open|kholo|dikhao)\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'open_voice_studio' };
+    }
+    if (/\b(close|hide)\s+(the\s+)?voice studio\b/.test(withoutWake) || /\bvoice studio\s+(close|band)\s*(karo)?\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'close_voice_studio' };
     }
 
     // Sidebar Section Navigation (English & Hinglish)
@@ -318,13 +377,30 @@ export class VoiceCommandParser {
     if (/\b(refresh|rescan|scan)\s+(apps|applications|digital world)\b/.test(withoutWake) || /\bapps\s+(refresh|scan)\s+karo\b/.test(withoutWake)) {
       return { type: 'app_action', action: 'refresh_apps' };
     }
-    if (/\b(approve|accept|allow)\s+(step|mission|pending|request)\b/.test(withoutWake) || /\b(step|mission)\s+approve\s+karo\b/.test(withoutWake)) {
+    if (
+      /\b(approve|accept|allow)\s+(step|mission|pending|request|action|it)\b/.test(withoutWake) ||
+      /\b(step|mission|action)\s+approve\s+karo\b/.test(withoutWake) ||
+      /\b(approve|allow)\s+karo\b/.test(withoutWake) ||
+      (options.hasPendingApproval &&
+        /^(?:approve|allow|accept|confirm|proceed|yes|haan|ha|ok|okay|haan kar do|kar do|theek hai)$/.test(
+          withoutWake
+        ))
+    ) {
       return { type: 'app_action', action: 'approve_pending' };
     }
-    if (/\b(reject|deny|decline)\s+(step|mission|pending|request)\b/.test(withoutWake) || /\b(step|mission)\s+reject\s+karo\b/.test(withoutWake)) {
+    if (
+      /\b(reject|deny|decline)\s+(step|mission|pending|request|action|it)\b/.test(withoutWake) ||
+      /\b(step|mission|action)\s+(reject|deny)\s+karo\b/.test(withoutWake) ||
+      /\b(reject|deny)\s+karo\b/.test(withoutWake) ||
+      (options.hasPendingApproval &&
+        /^(?:reject|deny|decline|no|nahi|mat karo|cancel)$/.test(withoutWake))
+    ) {
       return { type: 'app_action', action: 'reject_pending' };
     }
-    if (/\b(run|start|replay)\s+(latest\s+)?mission\b/.test(withoutWake) || /\bmission\s+(run|start|chalao)\s*(karo)?\b/.test(withoutWake)) {
+    if (/\b(cancel|abort|stop)\s+(the\s+)?(active\s+|current\s+)?mission\b/.test(withoutWake) || /\bmission\s+(cancel|roko|band)\s*(karo)?\b/.test(withoutWake)) {
+      return { type: 'app_action', action: 'cancel_mission' };
+    }
+    if (/\b(run|start|replay|retry)\s+(latest\s+)?mission\b/.test(withoutWake) || /\bmission\s+(run|start|chalao|retry)\s*(karo)?\b/.test(withoutWake)) {
       return { type: 'app_action', action: 'run_latest_mission' };
     }
     if (/\b(clear|delete)\s+all\s+missions\b/.test(withoutWake) || /\b(saari|sari|sab)\s+missions?\s+(delete|clear|hatao)\b/.test(withoutWake)) {

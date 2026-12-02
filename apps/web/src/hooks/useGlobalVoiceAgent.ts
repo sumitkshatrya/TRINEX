@@ -55,6 +55,13 @@ export interface VoiceActionHandlers {
   onApprovePendingStep: () => Promise<boolean>;
   onRejectPendingStep: () => Promise<boolean>;
   onRunLatestMission: () => Promise<boolean>;
+  onCancelActiveMission?: () => Promise<boolean>;
+  onToggleVoiceStudio?: (open: boolean) => void;
+  onOpenPendingUrl?: () => boolean;
+  onDismissPendingUrl?: () => void;
+  onSetZeroClickRedirect?: (enabled: boolean) => void;
+  hasPendingApproval?: () => boolean;
+  hasPendingPopup?: () => boolean;
   onAddMemory: (content: string) => Promise<void>;
 }
 
@@ -170,6 +177,7 @@ export function useGlobalVoiceAgent(
   const hasAttemptedOnboardingRef = useRef<boolean>(false);
   const pendingOnboardingOnGestureRef = useRef<boolean>(false);
   const pendingGreetingOnGestureRef = useRef<string | null>(null);
+  const restartVoiceSessionRef = useRef<(() => Promise<void>) | null>(null);
 
   const updateDiagnostics = useCallback((patch: Partial<VoiceDiagnosticsState>) => {
     if (!isMountedRef.current) return;
@@ -196,6 +204,7 @@ export function useGlobalVoiceAgent(
   const selectVoiceProfile = useCallback(
     async (voice: VoiceProfileId) => {
       pendingOnboardingOnGestureRef.current = false;
+      setGreetingAudioBlocked(false);
       await audioPlaybackManager.unlockAudioOutput();
       setVoiceFeedbackText(
         voice === 'female'
@@ -254,9 +263,19 @@ export function useGlobalVoiceAgent(
       const source: CommandSource =
         options.source || (options.fromVoice ? 'voice' : 'execute_button');
 
+      if (options.fromVoice) {
+        pendingOnboardingOnGestureRef.current = false;
+        pendingGreetingOnGestureRef.current = null;
+        if (isMountedRef.current) setGreetingAudioBlocked(false);
+      }
+
       const currentSnap = audioPlaybackManager.getSnapshot();
       const awaitingSelection = !currentSnap.config.hasCompletedVoiceSetup;
-      const voiceCmd = VoiceCommandParser.parse(trimmed, { awaitingSelection });
+      const voiceCmd = VoiceCommandParser.parse(trimmed, {
+        awaitingSelection,
+        hasPendingApproval: handlersRef.current.hasPendingApproval?.() ?? false,
+        hasPendingPopup: handlersRef.current.hasPendingPopup?.() ?? false
+      });
 
       if (voiceCmd) {
         if (voiceCmd.type === 'switch_voice') {
@@ -364,6 +383,63 @@ export function useGlobalVoiceAgent(
               );
               return true;
             }
+            case 'cancel_mission': {
+              const ok = (await handlersRef.current.onCancelActiveMission?.()) ?? false;
+              showTransientFeedback(
+                ok ? 'Mission cancelled.' : 'No active mission to cancel.',
+                2500
+              );
+              void audioPlaybackManager.speak(
+                ok ? 'Mission cancelled.' : 'No active mission to cancel.'
+              );
+              return true;
+            }
+            case 'restart_voice': {
+              await restartVoiceSessionRef.current?.();
+              return true;
+            }
+            case 'open_voice_studio': {
+              handlersRef.current.onNavigateSection('command_center');
+              handlersRef.current.onToggleVoiceStudio?.(true);
+              showTransientFeedback('Opened Voice Studio.', 2500);
+              void audioPlaybackManager.speak('Opening Voice Studio.');
+              return true;
+            }
+            case 'close_voice_studio': {
+              handlersRef.current.onToggleVoiceStudio?.(false);
+              showTransientFeedback('Closed Voice Studio.', 2000);
+              void audioPlaybackManager.speak('Closed Voice Studio.');
+              return true;
+            }
+            case 'open_pending_url': {
+              const ok = handlersRef.current.onOpenPendingUrl?.() ?? false;
+              showTransientFeedback(
+                ok ? 'Opening site now...' : 'No blocked site waiting to open.',
+                2500
+              );
+              if (!ok) {
+                void audioPlaybackManager.speak('No pending link to open.');
+              }
+              return true;
+            }
+            case 'dismiss_pending_url': {
+              handlersRef.current.onDismissPendingUrl?.();
+              showTransientFeedback('Redirect cancelled. Staying in TRINEX.', 2500);
+              void audioPlaybackManager.speak('Cancelled. Staying in TRINEX.');
+              return true;
+            }
+            case 'enable_zero_click_nav': {
+              handlersRef.current.onSetZeroClickRedirect?.(true);
+              showTransientFeedback('Zero-Click Auto-Redirect enabled.', 2500);
+              void audioPlaybackManager.speak('Zero-click auto-redirect enabled.');
+              return true;
+            }
+            case 'disable_zero_click_nav': {
+              handlersRef.current.onSetZeroClickRedirect?.(false);
+              showTransientFeedback('Zero-Click Auto-Redirect paused.', 2500);
+              void audioPlaybackManager.speak('Zero-click auto-redirect paused.');
+              return true;
+            }
           }
         }
       }
@@ -391,11 +467,8 @@ export function useGlobalVoiceAgent(
           setLastCommandResult(result);
           if (result.status === 'blocked_popup') {
             showTransientFeedback(
-              'Browser blocked popup tab. Tap the Open button at the top to launch.',
+              'Popup blocked by browser. Opening automatically or say "open here".',
               4000
-            );
-            void audioPlaybackManager.speak(
-              'Browser blocked the popup tab. Tap the open button on screen.'
             );
           } else if (result.status === 'failed' || result.status === 'denied') {
             showTransientFeedback(result.error || `Command ${result.status}`, 3500);
@@ -1440,6 +1513,7 @@ export function useGlobalVoiceAgent(
   initSpeechRecognitionRef.current = initSpeechRecognition;
   const stopHandsFreeRef = useRef(stopHandsFree);
   stopHandsFreeRef.current = stopHandsFree;
+  restartVoiceSessionRef.current = restartVoiceSession;
 
   useEffect(() => {
     const unsub = audioPlaybackManager.subscribe((snap) => {
@@ -1556,7 +1630,7 @@ export function useGlobalVoiceAgent(
           updateDiagnostics({ audioContextState: audioContextRef.current?.state || 'running' });
         }).catch(() => {});
       }
-      if (handsFreeRef.current && !speechRecognitionRef.current) {
+      if (handsFreeRef.current && !speechRecognitionRef.current && !speechRecDisabledRef.current) {
         initSpeechRecognitionRef.current();
       }
       if (
@@ -1576,6 +1650,7 @@ export function useGlobalVoiceAgent(
       }
     };
 
+    window.addEventListener('pointerdown', handleUnlock);
     window.addEventListener('click', handleUnlock);
     window.addEventListener('keydown', handleUnlock);
     window.addEventListener('mousemove', handleUnlock, { once: true });
@@ -1591,6 +1666,7 @@ export function useGlobalVoiceAgent(
       if (typeof navigator !== 'undefined' && navigator.mediaDevices?.removeEventListener) {
         navigator.mediaDevices.removeEventListener('devicechange', refreshDevices);
       }
+      window.removeEventListener('pointerdown', handleUnlock);
       window.removeEventListener('click', handleUnlock);
       window.removeEventListener('keydown', handleUnlock);
       window.removeEventListener('mousemove', handleUnlock);

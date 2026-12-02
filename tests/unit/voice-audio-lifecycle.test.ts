@@ -342,6 +342,53 @@ describe('Voice Engine Command Parser & Voice Selection', () => {
       VoiceCommandParser.parse('Trinex open Google', { awaitingSelection: true }),
       null
     );
+
+    // Zero-click contextual approvals, pending URL voice control, Voice Studio & cancel/restart commands
+    assert.strictEqual(VoiceCommandParser.parse('yes', { hasPendingApproval: false }), null);
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('yes', { hasPendingApproval: true }),
+      { type: 'app_action', action: 'approve_pending' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('approve karo'),
+      { type: 'app_action', action: 'approve_pending' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('nahi', { hasPendingApproval: true }),
+      { type: 'app_action', action: 'reject_pending' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('yahi kholo'),
+      { type: 'app_action', action: 'open_pending_url' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('open here'),
+      { type: 'app_action', action: 'open_pending_url' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('cancel', { hasPendingPopup: true }),
+      { type: 'app_action', action: 'dismiss_pending_url' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('Hey Trinex open voice studio'),
+      { type: 'app_action', action: 'open_voice_studio' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('mission cancel karo'),
+      { type: 'app_action', action: 'cancel_mission' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('restart voice'),
+      { type: 'app_action', action: 'restart_voice' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('zero click off karo'),
+      { type: 'app_action', action: 'disable_zero_click_nav' }
+    );
+    assert.deepStrictEqual(
+      VoiceCommandParser.parse('zero click on karo'),
+      { type: 'app_action', action: 'enable_zero_click_nav' }
+    );
   });
 
   test('selectBestWebSpeechVoice enforces strict gender separation between Female and TRINEX', () => {

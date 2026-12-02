@@ -132,11 +132,84 @@ export const App: React.FC = () => {
   const [executionMode, setExecutionMode] = useState<'local_desktop' | 'cloud_global'>('local_desktop');
   const [registeredToolsCount, setRegisteredToolsCount] = useState<number>(0);
   const [pendingClientUrls, setPendingClientUrls] = useState<string[]>([]);
+  const [isVoiceStudioOpen, setIsVoiceStudioOpen] = useState(false);
+  const [zeroClickRedirect, setZeroClickRedirectState] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage?.getItem('trinex_zero_click_redirect');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [pendingRedirectUrl, setPendingRedirectUrl] = useState<string | null>(null);
   const selectedMissionIdRef = useRef<string | null>(null);
   selectedMissionIdRef.current = selectedMission?.id || null;
   const activeSessionMissionIdsRef = useRef<Set<string>>(new Set());
   const handledClientActionKeysRef = useRef<Set<string>>(new Set());
   const recentlyOpenedUrlsRef = useRef<Map<string, number>>(new Map());
+  const pendingClientUrlsRef = useRef<string[]>([]);
+  pendingClientUrlsRef.current = pendingClientUrls;
+  const missionsRef = useRef<Mission[]>([]);
+  missionsRef.current = missions;
+  const zeroClickRedirectRef = useRef<boolean>(zeroClickRedirect);
+  zeroClickRedirectRef.current = zeroClickRedirect;
+  const pendingRedirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRedirectUrlRef = useRef<string | null>(null);
+
+  const setZeroClickRedirect = useCallback((enabled: boolean) => {
+    zeroClickRedirectRef.current = enabled;
+    setZeroClickRedirectState(enabled);
+    try {
+      window.localStorage?.setItem('trinex_zero_click_redirect', String(enabled));
+    } catch {}
+    if (!enabled && pendingRedirectTimerRef.current) {
+      clearTimeout(pendingRedirectTimerRef.current);
+      pendingRedirectTimerRef.current = null;
+      pendingRedirectUrlRef.current = null;
+      setPendingRedirectUrl(null);
+    }
+  }, []);
+
+  const cancelPendingRedirect = useCallback(() => {
+    if (pendingRedirectTimerRef.current) {
+      clearTimeout(pendingRedirectTimerRef.current);
+      pendingRedirectTimerRef.current = null;
+    }
+    pendingRedirectUrlRef.current = null;
+    setPendingRedirectUrl(null);
+  }, []);
+
+  const scheduleZeroClickRedirect = useCallback((url: string) => {
+    if (!zeroClickRedirectRef.current) return;
+    if (pendingRedirectUrlRef.current === url && pendingRedirectTimerRef.current) return;
+    if (pendingRedirectTimerRef.current) {
+      clearTimeout(pendingRedirectTimerRef.current);
+      pendingRedirectTimerRef.current = null;
+    }
+    pendingRedirectUrlRef.current = url;
+    setPendingRedirectUrl(url);
+    void audioPlaybackManager.speak(
+      'New tab blocked by browser. Opening in current tab — say cancel to stay.'
+    );
+    pendingRedirectTimerRef.current = setTimeout(() => {
+      pendingRedirectTimerRef.current = null;
+      pendingRedirectUrlRef.current = null;
+      setPendingRedirectUrl(null);
+      setPendingClientUrls((prev) => prev.filter((u) => u !== url));
+      try {
+        window.location.assign(url);
+      } catch {}
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pendingRedirectTimerRef.current) {
+        clearTimeout(pendingRedirectTimerRef.current);
+        pendingRedirectTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const executeClientAction = useCallback(
     (
@@ -178,13 +251,15 @@ export const App: React.FC = () => {
           return { opened: true, popupBlocked: false, via: 'window_open' };
         }
         setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+        scheduleZeroClickRedirect(action.url);
         return { opened: false, popupBlocked: true, via: 'window_open' };
       } catch {
         setPendingClientUrls((prev) => (prev.includes(action.url!) ? prev : [...prev, action.url!]));
+        scheduleZeroClickRedirect(action.url);
         return { opened: false, popupBlocked: true, via: 'window_open' };
       }
     },
-    []
+    [scheduleZeroClickRedirect]
   );
 
   useEffect(() => {
@@ -469,7 +544,11 @@ export const App: React.FC = () => {
       (preAuthorizedScopes.includes('browser:navigate') ||
         preAuthorizedScopes.includes('apps:launch'));
 
-    if (executionMode === 'cloud_global' && source !== 'voice' && hasNavPermission) {
+    const hasActiveGesture =
+      source !== 'voice' ||
+      (typeof navigator !== 'undefined' && Boolean((navigator as any).userActivation?.isActive));
+
+    if (executionMode === 'cloud_global' && hasActiveGesture && hasNavPermission) {
       const syncUrls = resolveClientLaunchUrls(prompt);
       for (const url of syncUrls) {
         const outcome = executeClientAction({ type: 'open_url', url }, `sync_${url}_${Date.now()}`);
@@ -516,6 +595,7 @@ export const App: React.FC = () => {
             const verifyRes = await apiFetch(`/api/v1/commands/${cmd.commandId}/verify-client`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
+              keepalive: true,
               body: JSON.stringify({
                 url: act.url,
                 opened: outcome.opened,
@@ -794,25 +874,59 @@ export const App: React.FC = () => {
         }
       },
       onApprovePendingStep: async () => {
-        const pendingMission = missions.find((m) => m.status === 'awaiting_approval');
+        const pendingMission = missionsRef.current.find((m) => m.status === 'awaiting_approval');
         const pendingStep = pendingMission?.steps.find((s) => s.status === 'awaiting_approval');
         if (!pendingMission || !pendingStep) return false;
         await handleApproveStep(pendingMission.id, pendingStep.id);
         return true;
       },
       onRejectPendingStep: async () => {
-        const pendingMission = missions.find((m) => m.status === 'awaiting_approval');
+        const pendingMission = missionsRef.current.find((m) => m.status === 'awaiting_approval');
         const pendingStep = pendingMission?.steps.find((s) => s.status === 'awaiting_approval');
         if (!pendingMission || !pendingStep) return false;
         await handleRejectStep(pendingMission.id, pendingStep.id);
         return true;
       },
       onRunLatestMission: async () => {
-        const target = selectedMission || missions[0];
+        const target = selectedMission || missionsRef.current[0];
         if (!target) return false;
         await handleRunMission(target.id);
         return true;
       },
+      onCancelActiveMission: async () => {
+        const active = missionsRef.current.find(
+          (m) => m.status === 'executing' || m.status === 'planning' || m.status === 'awaiting_approval'
+        );
+        if (!active) return false;
+        await handleCancelMission(active.id);
+        return true;
+      },
+      onToggleVoiceStudio: (open) => {
+        setIsVoiceStudioOpen(open);
+      },
+      onOpenPendingUrl: () => {
+        const url = pendingRedirectUrlRef.current || pendingClientUrlsRef.current[0];
+        if (!url) return false;
+        cancelPendingRedirect();
+        setPendingClientUrls((prev) => prev.filter((u) => u !== url));
+        try {
+          window.location.assign(url);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      onDismissPendingUrl: () => {
+        cancelPendingRedirect();
+        setPendingClientUrls([]);
+      },
+      onSetZeroClickRedirect: (enabled) => {
+        setZeroClickRedirect(enabled);
+      },
+      hasPendingApproval: () =>
+        missionsRef.current.some((m) => m.status === 'awaiting_approval'),
+      hasPendingPopup: () =>
+        Boolean(pendingRedirectUrlRef.current) || pendingClientUrlsRef.current.length > 0,
       onAddMemory: async (content) => {
         await handleAddMemory('user_instruction', 'voice_note', content);
       }
@@ -867,15 +981,20 @@ export const App: React.FC = () => {
           backendStatus={backendStatus}
         />
 
-        {pendingClientUrls.length > 0 && (
+        {(pendingClientUrls.length > 0 || pendingRedirectUrl) && (
           <div className="px-4 py-2 bg-cyan-950/70 border-b border-cyan-500/40 flex flex-wrap items-center justify-between gap-2 text-xs text-cyan-100 shrink-0">
-            <span>Browser blocked popup tab. Click to open requested site:</span>
+            <span className="break-words">
+              {pendingRedirectUrl
+                ? `Popup blocked by browser — opening ${pendingRedirectUrl.replace(/^https?:\/\//i, '')} in this tab now (say "cancel" to stay).`
+                : 'Popup blocked by browser. Say "open here" / "yahi kholo" to launch by voice, or allow Pop-ups in browser site settings for hands-free tabs.'}
+            </span>
             <div className="flex flex-wrap items-center gap-2">
               {pendingClientUrls.map((url) => (
                 <button
                   key={url}
                   type="button"
                   onClick={() => {
+                    cancelPendingRedirect();
                     window.open(url, '_blank', 'noopener,noreferrer');
                     setPendingClientUrls((prev) => prev.filter((u) => u !== url));
                   }}
@@ -886,10 +1005,25 @@ export const App: React.FC = () => {
               ))}
               <button
                 type="button"
-                onClick={() => setPendingClientUrls([])}
+                onClick={() => setZeroClickRedirect(!zeroClickRedirect)}
+                className={`px-2 py-1 rounded border text-[11px] font-mono ${
+                  zeroClickRedirect
+                    ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                    : 'bg-surface border-border text-gray-300'
+                }`}
+                title="Automatically open blocked popups in current tab without clicking"
+              >
+                Zero-Click Auto-Redirect: {zeroClickRedirect ? 'ON' : 'OFF'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  cancelPendingRedirect();
+                  setPendingClientUrls([]);
+                }}
                 className="px-2 py-1 text-gray-400 hover:text-white text-[11px]"
               >
-                Dismiss
+                Cancel / Dismiss
               </button>
             </div>
           </div>
@@ -908,6 +1042,8 @@ export const App: React.FC = () => {
               }}
               onDeleteMission={handleDeleteMission}
               onNavigateSection={setCurrentSection}
+              isVoiceStudioOpen={isVoiceStudioOpen}
+              onVoiceStudioOpenChange={setIsVoiceStudioOpen}
               backendStatus={backendStatus}
               executionMode={executionMode}
               registeredToolsCount={registeredToolsCount}
