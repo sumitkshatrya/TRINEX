@@ -333,6 +333,15 @@ describe('Voice Engine Command Parser & Voice Selection', () => {
       VoiceCommandParser.parse('female', { awaitingSelection: true }),
       { type: 'switch_voice', voice: 'female' }
     );
+    // Wake-word commands containing "Trinex" must NOT be hijacked into voice selection
+    assert.strictEqual(
+      VoiceCommandParser.parse('Hey Trinex, open YouTube', { awaitingSelection: true }),
+      null
+    );
+    assert.strictEqual(
+      VoiceCommandParser.parse('Trinex open Google', { awaitingSelection: true }),
+      null
+    );
   });
 
   test('selectBestWebSpeechVoice enforces strict gender separation between Female and TRINEX', () => {

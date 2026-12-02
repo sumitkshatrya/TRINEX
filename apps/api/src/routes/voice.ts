@@ -338,74 +338,92 @@ export function createVoiceRouter(state: AppState): Router {
       const cleanMime = mimeMeta.normalizedMime;
       const audioFormat = mimeMeta.format;
 
-      // 1. Check if OpenRouter API Key is configured (uses multimodal Google Gemini 2.5 Flash for Hindi/Hinglish/English)
+      const providerErrors: string[] = [];
+
+      // 1. Check if OpenRouter API Key is configured (uses multimodal Gemini audio models for Hindi/Hinglish/English)
       if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
-        try {
-          const timeout = setTimeout(() => requestAbort.abort('timeout'), 12000);
+        const candidateModels = [
+          process.env.OPENROUTER_AUDIO_MODEL?.trim(),
+          'google/gemini-3.8-flash',
+          'google/gemini-4-neon'
+        ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
 
-          const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-              'Content-Type': 'application/json',
-              'HTTP-Referer': 'https://trinex.ai',
-              'X-Title': 'TRINEX AI Voice Engine'
-            },
-            body: JSON.stringify({
-              model: 'google/gemini-2.5-flash',
-              max_tokens: 80,
-              temperature: 0.1,
-              messages: [
-                {
-                  role: 'user',
-                  content: [
-                    {
-                      type: 'text',
-                      text: 'Transcribe this voice audio recording accurately. The speaker is talking to their AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, YouTube open karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
-                    },
-                    {
-                      type: 'input_audio',
-                      input_audio: {
-                        data: audioBase64,
-                        format: audioFormat
+        for (const modelId of candidateModels) {
+          try {
+            const timeout = setTimeout(() => requestAbort.abort('timeout'), 12000);
+
+            const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+                'Content-Type': 'application/json',
+                'HTTP-Referer': 'https://trinex.ai',
+                'X-Title': 'TRINEX AI Voice Engine'
+              },
+              body: JSON.stringify({
+                model: modelId,
+                max_tokens: 80,
+                temperature: 0.1,
+                messages: [
+                  {
+                    role: 'user',
+                    content: [
+                      {
+                        type: 'text',
+                        text: 'Transcribe this voice audio recording accurately. The speaker is talking to their AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, YouTube open karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
+                      },
+                      {
+                        type: 'input_audio',
+                        input_audio: {
+                          data: audioBase64,
+                          format: audioFormat
+                        }
                       }
-                    }
-                  ]
-                }
-              ]
-            }),
-            signal: requestAbort.signal
-          });
-          clearTimeout(timeout);
+                    ]
+                  }
+                ]
+              }),
+              signal: requestAbort.signal
+            });
+            clearTimeout(timeout);
 
-          if (openRouterRes.ok) {
-            const data = (await openRouterRes.json()) as any;
-            let transcript = data.choices?.[0]?.message?.content?.trim() || '';
-            transcript = transcript.replace(/^["'`]|["'`]$/g, '').trim();
+            if (openRouterRes.ok) {
+              const data = (await openRouterRes.json()) as any;
+              let transcript = data.choices?.[0]?.message?.content?.trim() || '';
+              transcript = transcript.replace(/^["'`]|["'`]$/g, '').trim();
 
-            if (transcript && transcript.toUpperCase() !== 'EMPTY' && transcript.length > 1) {
-              const language = LanguageDetector.detect(transcript);
-              const normalized = LanguageDetector.normalizeIntent(transcript);
+              if (transcript && transcript.toUpperCase() !== 'EMPTY' && transcript.length > 1) {
+                const language = LanguageDetector.detect(transcript);
+                const normalized = LanguageDetector.normalizeIntent(transcript);
 
-              res.json({
-                success: true,
-                rawTranscript: transcript,
-                language,
-                normalizedIntent: normalized,
-                mimeType: cleanMime,
-                provider: 'openrouter_gemini_audio'
-              });
+                res.json({
+                  success: true,
+                  rawTranscript: transcript,
+                  language,
+                  normalizedIntent: normalized,
+                  mimeType: cleanMime,
+                  provider: `openrouter:${modelId}`
+                });
+                return;
+              }
+              break;
+            } else {
+              const errData = (await openRouterRes.json().catch(() => ({}))) as any;
+              const errMsg = errData?.error?.message || `HTTP ${openRouterRes.status}`;
+              providerErrors.push(`OpenRouter (${modelId}): ${errMsg}`);
+              console.warn('[Voice API] OpenRouter transcription notice:', openRouterRes.status, errMsg);
+              // Stop retrying other models if balance/auth error (401/402)
+              if (openRouterRes.status === 401 || openRouterRes.status === 402) {
+                break;
+              }
+            }
+          } catch (err: any) {
+            if (requestAbort.signal.aborted) {
               return;
             }
-          } else {
-            const errData = await openRouterRes.json().catch(() => ({}));
-            console.warn('[Voice API] OpenRouter transcription notice:', openRouterRes.status, errData);
+            providerErrors.push(`OpenRouter (${modelId}): ${err.message}`);
+            console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
           }
-        } catch (err: any) {
-          if (requestAbort.signal.aborted) {
-            return;
-          }
-          console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
         }
       }
 
@@ -515,11 +533,15 @@ export function createVoiceRouter(state: AppState): Router {
         return;
       }
 
-      // 5. Silent or unrecognized frame fallback (returns 200 without throwing client HTTP error)
+      // 5. Silent frame or cloud provider failure
       res.json({
         success: false,
         rawTranscript: '',
-        message: 'No audible speech was recognized. Continuous listening remains active.'
+        cloudProviderError: providerErrors.length > 0 ? providerErrors[0] : undefined,
+        message:
+          providerErrors.length > 0
+            ? `Cloud STT unavailable (${providerErrors[0]}). Browser Speech Recognition / Push-to-Talk remains active.`
+            : 'No audible speech was recognized. Continuous listening remains active.'
       });
     } catch (err: any) {
       if (!res.headersSent) {

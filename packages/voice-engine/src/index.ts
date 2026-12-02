@@ -250,13 +250,23 @@ export class VoiceCommandParser {
       return { type: 'switch_voice', voice: 'trinex' };
     }
 
-    // During initial onboarding selection, accept concise replies
+    // During initial onboarding selection, accept concise replies (never hijack wake-word action commands!)
     if (options.awaitingSelection) {
-      if (/\bfemale\b/.test(clean) && !/\bmale\b/.test(clean.replace(/\bfemale\b/g, ''))) {
-        return { type: 'switch_voice', voice: 'female' };
-      }
-      if (/\b(trinex|trinax|trainex|male)\b/.test(clean)) {
-        return { type: 'switch_voice', voice: 'trinex' };
+      const hasActionOrTarget =
+        /\b(open|launch|start|run|visit|browse|kholo|khol|chalao|band|delete|clear|inspect|search|approve|reject|click|dabao|remember|mission|youtube|google|github|gmail|vscode|notepad|chrome|settings|status|hello|hi|hey)\b/.test(
+          clean
+        );
+      if (!hasActionOrTarget) {
+        if (/\bfemale\b/.test(clean) && !/\bmale\b/.test(clean.replace(/\bfemale\b/g, ''))) {
+          return { type: 'switch_voice', voice: 'female' };
+        }
+        if (
+          /^(?:i want |prefer |choose |select )?(?:trinex|trinax|trainex|male)(?:\s+(?:male|voice|mode)){0,2}$/.test(
+            clean
+          )
+        ) {
+          return { type: 'switch_voice', voice: 'trinex' };
+        }
       }
     }
 
