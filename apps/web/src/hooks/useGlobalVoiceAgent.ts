@@ -474,8 +474,8 @@ export function useGlobalVoiceAgent(
           setLastCommandResult(result);
           if (result.status === 'blocked_popup') {
             showTransientFeedback(
-              'Popup blocked by browser. Opening automatically or say "open here".',
-              4000
+              'Redirecting in browser... (or say "open here")',
+              3000
             );
           } else if (result.status === 'failed' || result.status === 'denied') {
             showTransientFeedback(result.error || `Command ${result.status}`, 3500);

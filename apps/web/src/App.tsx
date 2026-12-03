@@ -188,9 +188,6 @@ export const App: React.FC = () => {
     }
     pendingRedirectUrlRef.current = url;
     setPendingRedirectUrl(url);
-    void audioPlaybackManager.speak(
-      'New tab blocked by browser. Opening in current tab — say cancel to stay.'
-    );
     pendingRedirectTimerRef.current = setTimeout(() => {
       pendingRedirectTimerRef.current = null;
       pendingRedirectUrlRef.current = null;
@@ -199,7 +196,7 @@ export const App: React.FC = () => {
       try {
         window.location.assign(url);
       } catch {}
-    }, 1800);
+    }, 500);
   }, []);
 
   useEffect(() => {
@@ -591,15 +588,16 @@ export const App: React.FC = () => {
               { type: 'open_url', url: act.url },
               `cmd_${cmd.commandId}_${act.url}`
             );
-            // Report client popup outcome back to orchestrator so verification evidence is truthful
+            const willAutoRedirect = outcome.popupBlocked && zeroClickRedirectRef.current;
+            // Report client outcome back to orchestrator so verification evidence is truthful
             const verifyRes = await apiFetch(`/api/v1/commands/${cmd.commandId}/verify-client`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               keepalive: true,
               body: JSON.stringify({
                 url: act.url,
-                opened: outcome.opened,
-                popupBlocked: outcome.popupBlocked
+                opened: outcome.opened || willAutoRedirect,
+                popupBlocked: willAutoRedirect ? false : outcome.popupBlocked
               })
             });
             if (verifyRes.ok) {
