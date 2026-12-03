@@ -1,3 +1,5 @@
+import { NormalizedVoiceError, normalizeMediaError } from '@deskpilot/voice-engine';
+
 export interface VoiceDeviceOption {
   deviceId: string;
   label: string;
@@ -123,3 +125,80 @@ export async function listAudioInputDevices(): Promise<VoiceDeviceOption[]> {
   }
 }
 
+export async function queryMicrophonePermission(): Promise<
+  'granted' | 'denied' | 'prompt' | 'unknown'
+> {
+  if (typeof navigator === 'undefined' || !navigator.permissions?.query) {
+    return 'unknown';
+  }
+  try {
+    const status = await navigator.permissions.query({
+      name: 'microphone' as PermissionName
+    });
+    if (status.state === 'granted' || status.state === 'denied' || status.state === 'prompt') {
+      return status.state;
+    }
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+export function normalizeAudioCaptureError(err: unknown): NormalizedVoiceError {
+  return normalizeMediaError(err);
+}
+
+/**
+ * Acquires a microphone MediaStream with automatic constraint relaxation on OverconstrainedError
+ * or missing preferred deviceId (common with Windows 11 Bluetooth / USB audio drivers).
+ */
+export async function getMediaStreamWithFallback(
+  mediaDevices: Pick<MediaDevices, 'getUserMedia'>,
+  options: {
+    echoCancellation?: boolean;
+    noiseSuppression?: boolean;
+    preferredDeviceId?: string;
+  } = {}
+): Promise<{ stream: MediaStream; usedFallbackConstraints: boolean }> {
+  const primaryConstraints: MediaTrackConstraints = {
+    echoCancellation: options.echoCancellation ?? true,
+    noiseSuppression: options.noiseSuppression ?? true,
+    autoGainControl: true
+  };
+  if (options.preferredDeviceId && options.preferredDeviceId !== 'default') {
+    primaryConstraints.deviceId = { ideal: options.preferredDeviceId };
+  }
+
+  try {
+    const stream = await mediaDevices.getUserMedia({ audio: primaryConstraints });
+    return { stream, usedFallbackConstraints: false };
+  } catch (err: any) {
+    const name = err?.name || '';
+    const isConstraintError =
+      name === 'OverconstrainedError' ||
+      name === 'ConstraintNotSatisfiedError' ||
+      (name === 'NotFoundError' && Boolean(options.preferredDeviceId && options.preferredDeviceId !== 'default'));
+
+    if (!isConstraintError) {
+      throw err;
+    }
+
+    // Retry without preferredDeviceId / strict DSP flags
+    try {
+      const relaxed = await mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: options.echoCancellation ?? true,
+          noiseSuppression: options.noiseSuppression ?? true
+        }
+      });
+      return { stream: relaxed, usedFallbackConstraints: true };
+    } catch (secondErr: any) {
+      const secondName = secondErr?.name || '';
+      if (secondName === 'OverconstrainedError' || secondName === 'ConstraintNotSatisfiedError') {
+        const bare = await mediaDevices.getUserMedia({ audio: true });
+        return { stream: bare, usedFallbackConstraints: true };
+      }
+      throw secondErr;
+    }
+  }
+}

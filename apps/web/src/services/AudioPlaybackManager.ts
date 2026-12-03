@@ -7,18 +7,14 @@ import {
 } from '@deskpilot/shared-types';
 import {
   SessionGreetingTracker,
+  VoiceMachineState,
+  VoiceStateMachine,
   selectBestWebSpeechVoice,
   VOICE_ONBOARDING_PROMPT,
   WebSpeechVoiceLike
 } from '@deskpilot/voice-engine';
 
-export type VoiceAgentPhase =
-  | 'IDLE'
-  | 'LISTENING'
-  | 'PROCESSING'
-  | 'SPEAKING'
-  | 'INTERRUPTED'
-  | 'ERROR';
+export type VoiceAgentPhase = VoiceMachineState;
 
 export interface AudioPlaybackSnapshot {
   config: VoiceConfig;
@@ -186,6 +182,7 @@ export class AudioPlaybackManager {
   private lastSpokenText = '';
   private lastSpokenAt = 0;
   private greetingTracker = new SessionGreetingTracker();
+  private stateMachine = new VoiceStateMachine();
 
   private subscribers = new Set<(snapshot: AudioPlaybackSnapshot) => void>();
   private broadcastChannel: ReturnType<NonNullable<AudioEnvironmentAdapter['createBroadcastChannel']>> | null = null;
@@ -310,18 +307,24 @@ export class AudioPlaybackManager {
   }
 
   private computeVoiceAgentState(): VoiceAgentPhase {
-    if (this.playbackStatus === 'error') return 'ERROR';
-    if (this.playbackStatus === 'speaking') return 'SPEAKING';
-    if (this.playbackStatus === 'stopped') return 'INTERRUPTED';
-    if (
+    let target: VoiceAgentPhase = 'IDLE';
+    if (this.playbackStatus === 'error') target = 'ERROR';
+    else if (this.playbackStatus === 'speaking') target = 'SPEAKING';
+    else if (this.playbackStatus === 'stopped') target = 'INTERRUPTED';
+    else if (
       this.isProcessing ||
       this.playbackStatus === 'loading' ||
       this.playbackStatus === 'switching'
     ) {
-      return 'PROCESSING';
+      target = 'PROCESSING';
+    } else if (this.isListening || this.playbackStatus === 'listening') {
+      target = 'LISTENING';
     }
-    if (this.isListening || this.playbackStatus === 'listening') return 'LISTENING';
-    return 'IDLE';
+
+    if (this.stateMachine.getState() !== target) {
+      this.stateMachine.transition(target, this.playbackStatus, this.generationId);
+    }
+    return target;
   }
 
   public getSnapshot(): AudioPlaybackSnapshot {
@@ -1258,32 +1261,67 @@ export class AudioPlaybackManager {
         if (res.ok) {
           const data = await res.json();
           if (data?.played) {
-            this.playbackStatus = 'speaking';
-            this.activeSpeakingVoice = targetVoice;
-            this.notify();
-
-            // Estimate SAPI playback window to transition back to idle cleanly unless stopped earlier
-            const estMs = Math.min(8000, Math.max(900, cleanText.length * 65));
-            this.activeSapiTimeout = setTimeout(() => {
-              this.activeSapiTimeout = null;
-              if (myGen === this.generationId && this.activeSessionId === sessionId) {
-                this.lastSpokenText = cleanText;
-                this.lastSpokenAt = Date.now();
-                this.activeSpokenText = null;
-                this.playbackStatus = this.config.isMuted
-                  ? 'muted'
-                  : this.isListening
-                  ? 'listening'
-                  : 'idle';
-                this.activeSpeakingVoice = null;
-                this.activeSessionId = null;
-                this.activeBackendSession = false;
-                this.notify();
+            if (data.audioBase64 && this.adapter.createAudioElement) {
+              this.activeBackendSession = false;
+              const playResult = await this.playAudioBase64(
+                data.audioBase64,
+                data.mimeType || 'audio/wav',
+                targetVoice,
+                data.provider || 'windows_sapi',
+                data.voiceId || '',
+                sessionId,
+                myGen
+              );
+              if (playResult.played || playResult.reason !== 'audio_error') {
+                return playResult;
               }
-            }, estMs);
+            } else {
+              this.playbackStatus = 'speaking';
+              this.activeSpeakingVoice = targetVoice;
+              this.notify();
 
+              // Legacy mock SAPI fallback window when audioBase64 is not returned
+              const estMs = Math.min(8000, Math.max(900, cleanText.length * 65));
+              this.activeSapiTimeout = setTimeout(() => {
+                this.activeSapiTimeout = null;
+                if (myGen === this.generationId && this.activeSessionId === sessionId) {
+                  this.lastSpokenText = cleanText;
+                  this.lastSpokenAt = Date.now();
+                  this.activeSpokenText = null;
+                  this.playbackStatus = this.config.isMuted
+                    ? 'muted'
+                    : this.isListening
+                    ? 'listening'
+                    : 'idle';
+                  this.activeSpeakingVoice = null;
+                  this.activeSessionId = null;
+                  this.activeBackendSession = false;
+                  this.notify();
+                }
+              }, estMs);
+
+              return {
+                played: true,
+                sessionId,
+                generationId: myGen,
+                voice: targetVoice,
+                provider: data?.provider || 'windows_sapi',
+                voiceId: data?.voiceId || ''
+              };
+            }
+          }
+
+          // If Windows SAPI failed/unavailable and browser Web Speech exists, fall back cleanly to Path C
+          if (!synth) {
+            this.lastError = data?.error || data?.message || 'Backend SAPI TTS unavailable on this platform';
+            this.playbackStatus = 'error';
+            this.activeSpeakingVoice = null;
+            this.activeSessionId = null;
+            this.activeBackendSession = false;
+            this.notify();
             return {
-              played: true,
+              played: false,
+              reason: 'tts_unavailable',
               sessionId,
               generationId: myGen,
               voice: targetVoice,
@@ -1291,22 +1329,8 @@ export class AudioPlaybackManager {
               voiceId: data?.voiceId || ''
             };
           }
-
-          this.lastError = data?.message || 'Backend SAPI TTS unavailable on this platform';
-          this.playbackStatus = 'error';
-          this.activeSpeakingVoice = null;
-          this.activeSessionId = null;
+          this.lastError = data?.error || data?.message || 'Windows SAPI unavailable; using Web Speech fallback.';
           this.activeBackendSession = false;
-          this.notify();
-          return {
-            played: false,
-            reason: 'tts_unavailable',
-            sessionId,
-            generationId: myGen,
-            voice: targetVoice,
-            provider: 'windows_sapi',
-            voiceId: data?.voiceId || ''
-          };
         }
       } catch (err: any) {
         if (err?.name === 'AbortError' || myGen !== this.generationId) {

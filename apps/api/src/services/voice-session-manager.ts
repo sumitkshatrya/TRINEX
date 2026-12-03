@@ -1,4 +1,4 @@
-import { ChildProcess, execFile } from 'node:child_process';
+import { ChildProcess } from 'node:child_process';
 import {
   AudioFormat,
   InstalledVoiceInfo,
@@ -9,7 +9,12 @@ import {
   VoiceProviderHealth,
   VoiceProviderId
 } from '@deskpilot/shared-types';
+import { sanitizeVoiceErrorMessage } from '@deskpilot/voice-engine';
 import { PersistenceManager } from '../persistence.js';
+import { STTOrchestrator } from '../voice/stt/STTOrchestrator.js';
+import { ElevenLabsTTSProvider } from '../voice/tts/ElevenLabsTTSProvider.js';
+import { OpenAITTSProvider } from '../voice/tts/OpenAITTSProvider.js';
+import { WindowsSAPIProvider } from '../voice/tts/WindowsSAPIProvider.js';
 
 export interface ActiveBackendAudioSession {
   userId: string;
@@ -36,6 +41,8 @@ export interface SpeakBackendResult {
   audioBase64?: string;
   mimeType?: string;
   audioFormat: AudioFormat;
+  error?: string;
+  fallbackFrom?: VoiceProviderId;
   message: string;
 }
 
@@ -49,6 +56,14 @@ export interface SapiRunner {
   killProcess(proc: ChildProcess): void;
 }
 
+export interface VoiceSessionManagerDeps {
+  fetchFn?: typeof fetch;
+  windowsSapiProvider?: WindowsSAPIProvider;
+  elevenLabsProvider?: ElevenLabsTTSProvider;
+  openAiTtsProvider?: OpenAITTSProvider;
+  sttOrchestrator?: STTOrchestrator;
+}
+
 const DEFAULT_FEMALE_SAPI_VOICE = 'Microsoft Zira Desktop';
 const DEFAULT_TRINEX_SAPI_VOICE = 'Microsoft David Desktop';
 
@@ -57,52 +72,27 @@ export class BackendVoiceSessionManager {
   private activeSessions = new Map<string, ActiveBackendAudioSession>();
   private activeSpeakerSession: ActiveBackendAudioSession | null = null;
   private listeners = new Set<VoiceEventListener>();
-  private cachedSapiVoices: InstalledVoiceInfo[] | null = null;
-  private sapiRunner: SapiRunner;
+  private hasCustomSapiRunner: boolean;
+  private sapiRunner: SapiRunner | null;
   private providerHealthMap = new Map<VoiceProviderId, VoiceProviderHealth>();
+
+  public readonly windowsSapiProvider: WindowsSAPIProvider;
+  public readonly elevenLabsProvider: ElevenLabsTTSProvider;
+  public readonly openAiTtsProvider: OpenAITTSProvider;
+  public readonly sttOrchestrator: STTOrchestrator;
 
   constructor(
     private persistence: PersistenceManager,
-    sapiRunner?: SapiRunner
+    sapiRunner?: SapiRunner,
+    deps: VoiceSessionManagerDeps = {}
   ) {
-    this.sapiRunner = sapiRunner || {
-      spawnSpeak: (cleanText: string, voiceName: string, options = {}) => {
-        const safeVoice = voiceName.replace(/['"`;$|&><\\]/g, '').trim();
-        const speechRate = typeof options.rate === 'number' ? options.rate : 1.0;
-        const sapiRate = Math.max(-5, Math.min(5, Math.round((speechRate - 1.0) * 5)));
-        const speechVol = typeof options.volume === 'number' ? options.volume : 1.0;
-        const sapiVol = Math.max(0, Math.min(100, Math.round(speechVol * 100)));
-        const psScript = `
-Add-Type -AssemblyName System.Speech
-$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer
-try {
-  $synth.SelectVoice('${safeVoice}')
-} catch {
-}
-$synth.Rate = ${sapiRate}
-$synth.Volume = ${sapiVol}
-$synth.Speak('${cleanText}')
-$synth.Dispose()
-`;
-        const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
-        return execFile(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
-          (err) => {
-            if (err && !err.killed) {
-              console.warn('[Voice API] SAPI TTS playback notice:', err.message);
-            }
-          }
-        );
-      },
-      killProcess: (proc: ChildProcess) => {
-        try {
-          if (!proc.killed) {
-            proc.kill('SIGKILL');
-          }
-        } catch {}
-      }
-    };
+    const fetchFn = deps.fetchFn || fetch;
+    this.hasCustomSapiRunner = Boolean(sapiRunner);
+    this.sapiRunner = sapiRunner || null;
+    this.windowsSapiProvider = deps.windowsSapiProvider || new WindowsSAPIProvider();
+    this.elevenLabsProvider = deps.elevenLabsProvider || new ElevenLabsTTSProvider(fetchFn);
+    this.openAiTtsProvider = deps.openAiTtsProvider || new OpenAITTSProvider(fetchFn);
+    this.sttOrchestrator = deps.sttOrchestrator || new STTOrchestrator({ fetchFn });
   }
 
   public onEvent(listener: VoiceEventListener): () => void {
@@ -125,36 +115,56 @@ $synth.Dispose()
     }
   }
 
+  /**
+   * Refreshes SAPI & provider diagnostics asynchronously.
+   */
+  public async refreshCapabilities(force = false): Promise<VoiceCatalogStatus> {
+    if (process.platform === 'win32' && !this.hasCustomSapiRunner) {
+      const probe = await this.windowsSapiProvider.probe(force);
+      this.providerHealthMap.set('windows_sapi', {
+        provider: 'windows_sapi',
+        available: probe.available,
+        healthy: probe.available,
+        reason: probe.error,
+        checkedAt: probe.checkedAt
+      });
+    }
+    return this.getEnvironmentVoiceCapability();
+  }
+
   public getInstalledSapiVoices(): InstalledVoiceInfo[] {
-    if (this.cachedSapiVoices) {
-      return this.cachedSapiVoices;
-    }
-
     if (process.platform !== 'win32') {
-      this.cachedSapiVoices = [];
-      return this.cachedSapiVoices;
+      return [];
     }
 
-    // Verified Windows 11 SAPI desktop voices with explicit gender mapping
-    this.cachedSapiVoices = [
-      {
-        id: DEFAULT_TRINEX_SAPI_VOICE,
-        name: `${DEFAULT_TRINEX_SAPI_VOICE} - English (United States)`,
-        gender: 'male',
-        language: 'en-US',
-        provider: 'windows_sapi',
-        isDefault: true
-      },
-      {
-        id: DEFAULT_FEMALE_SAPI_VOICE,
-        name: `${DEFAULT_FEMALE_SAPI_VOICE} - English (United States)`,
-        gender: 'female',
-        language: 'en-US',
-        provider: 'windows_sapi',
-        isDefault: false
-      }
-    ];
-    return this.cachedSapiVoices;
+    const cached = this.windowsSapiProvider.getCachedProbe();
+    if (cached) {
+      return cached.voices;
+    }
+
+    // Legacy mock fallback only when a test injects custom sapiRunner without probing Windows
+    if (this.hasCustomSapiRunner) {
+      return [
+        {
+          id: DEFAULT_TRINEX_SAPI_VOICE,
+          name: `${DEFAULT_TRINEX_SAPI_VOICE} - English (United States)`,
+          gender: 'male',
+          language: 'en-US',
+          provider: 'windows_sapi',
+          isDefault: true
+        },
+        {
+          id: DEFAULT_FEMALE_SAPI_VOICE,
+          name: `${DEFAULT_FEMALE_SAPI_VOICE} - English (United States)`,
+          gender: 'female',
+          language: 'en-US',
+          provider: 'windows_sapi',
+          isDefault: false
+        }
+      ];
+    }
+
+    return [];
   }
 
   public getEnvironmentVoiceCapability(): VoiceCatalogStatus {
@@ -176,23 +186,34 @@ $synth.Dispose()
       process.env.OPENAI_TTS_FEMALE_VOICE?.trim() ||
       '';
 
+    const cachedSapi = this.windowsSapiProvider.getCachedProbe();
+    const sapiAvailable =
+      process.platform === 'win32' &&
+      (this.hasCustomSapiRunner || (cachedSapi ? cachedSapi.available : true));
+
     let activeProvider: VoiceProviderId = 'web_speech';
     if (hasElevenLabsTrinex) {
       activeProvider = 'elevenlabs';
     } else if (hasOpenAiTrinex) {
       activeProvider = 'openai_tts';
-    } else if (process.env.DESKPILOT_TTS_PROVIDER === 'windows_sapi' && process.platform === 'win32') {
+    } else if (process.env.DESKPILOT_TTS_PROVIDER === 'windows_sapi' && sapiAvailable) {
       activeProvider = 'windows_sapi';
     }
 
     const availableProviders: VoiceProviderId[] = ['web_speech'];
-    if (process.platform === 'win32') availableProviders.push('windows_sapi');
+    if (sapiAvailable) availableProviders.push('windows_sapi');
     if (process.env.OPENAI_API_KEY?.trim()) availableProviders.push('openai_tts');
     if (process.env.ELEVENLABS_API_KEY?.trim()) availableProviders.push('elevenlabs');
 
-    const trinexCustomVoiceConfigured = Boolean(hasElevenLabsTrinex || hasOpenAiTrinex || process.env.TRINEX_VOICE_ID?.trim());
-    const resolvedTrinexId = customTrinexId || DEFAULT_TRINEX_SAPI_VOICE;
-    const resolvedFemaleId = customFemaleId || DEFAULT_FEMALE_SAPI_VOICE;
+    const installedSapiVoices = this.getInstalledSapiVoices();
+    const detectedMaleSapi = installedSapiVoices.find((v) => v.gender === 'male')?.id;
+    const detectedFemaleSapi = installedSapiVoices.find((v) => v.gender === 'female')?.id;
+
+    const trinexCustomVoiceConfigured = Boolean(
+      hasElevenLabsTrinex || hasOpenAiTrinex || process.env.TRINEX_VOICE_ID?.trim()
+    );
+    const resolvedTrinexId = customTrinexId || detectedMaleSapi || DEFAULT_TRINEX_SAPI_VOICE;
+    const resolvedFemaleId = customFemaleId || detectedFemaleSapi || DEFAULT_FEMALE_SAPI_VOICE;
 
     const nowIso = new Date().toISOString();
     const providerHealth: VoiceProviderHealth[] = [
@@ -212,10 +233,13 @@ $synth.Dispose()
       },
       this.providerHealthMap.get('windows_sapi') || {
         provider: 'windows_sapi',
-        available: process.platform === 'win32',
-        healthy: process.platform === 'win32',
-        reason: process.platform === 'win32' ? undefined : 'Windows SAPI is only available on Windows hosts',
-        checkedAt: nowIso
+        available: sapiAvailable,
+        healthy: sapiAvailable,
+        reason:
+          process.platform !== 'win32'
+            ? 'Windows SAPI is only available on Windows hosts'
+            : cachedSapi?.error,
+        checkedAt: cachedSapi?.checkedAt || nowIso
       },
       {
         provider: 'web_speech',
@@ -230,10 +254,12 @@ $synth.Dispose()
       activeProvider,
       availableProviders,
       providerHealth,
-      installedSapiVoices: this.getInstalledSapiVoices(),
+      installedSapiVoices,
       femaleVoice: {
         id: resolvedFemaleId,
-        label: customFemaleId ? `Female (${customFemaleId})` : `Female (${DEFAULT_FEMALE_SAPI_VOICE})`,
+        label: customFemaleId
+          ? `Female (${customFemaleId})`
+          : `Female (${detectedFemaleSapi || DEFAULT_FEMALE_SAPI_VOICE})`,
         provider: activeProvider,
         configured: true
       },
@@ -241,12 +267,12 @@ $synth.Dispose()
         id: resolvedTrinexId,
         label: trinexCustomVoiceConfigured
           ? `TRINEX Male (${resolvedTrinexId})`
-          : `TRINEX Male (Local Fallback: ${DEFAULT_TRINEX_SAPI_VOICE})`,
+          : `TRINEX Male (Local Fallback: ${detectedMaleSapi || DEFAULT_TRINEX_SAPI_VOICE})`,
         provider: activeProvider,
         customVoiceConfigured: trinexCustomVoiceConfigured,
         fallbackReason: trinexCustomVoiceConfigured
           ? undefined
-          : 'No custom neural TRINEX voice ID is configured in .env; using verified local male voice (Microsoft David Desktop / Web Speech male).',
+          : 'No custom neural TRINEX voice ID is configured in .env; using verified local male voice.',
         requiredEnvVars: [
           'TRINEX_VOICE_ID',
           'ELEVENLABS_API_KEY + ELEVENLABS_TRINEX_VOICE_ID',
@@ -301,7 +327,11 @@ $synth.Dispose()
         timezoneMode: existing.timezoneMode || 'auto',
         manualTimezone: existing.manualTimezone,
         detectedTimezone: existing.detectedTimezone,
-        playbackStatus: this.activeSessions.has(cleanUserId) ? 'speaking' : existing.isMuted ? 'muted' : existing.playbackStatus || 'idle'
+        playbackStatus: this.activeSessions.has(cleanUserId)
+          ? 'speaking'
+          : existing.isMuted
+          ? 'muted'
+          : existing.playbackStatus || 'idle'
       };
     }
 
@@ -491,7 +521,7 @@ $synth.Dispose()
       try {
         existing.abortController.abort(reason);
       } catch {}
-      if (existing.childProcess) {
+      if (existing.childProcess && this.sapiRunner) {
         this.sapiRunner.killProcess(existing.childProcess);
       }
       this.activeSessions.delete(cleanUserId);
@@ -529,12 +559,118 @@ $synth.Dispose()
     try {
       prev.abortController.abort(reason);
     } catch {}
-    if (prev.childProcess) {
+    if (prev.childProcess && this.sapiRunner) {
       this.sapiRunner.killProcess(prev.childProcess);
     }
     this.activeSessions.delete(prev.userId);
     const nextGen = (this.userGenerations.get(prev.userId) || 0) + 1;
     this.userGenerations.set(prev.userId, nextGen);
+  }
+
+  private async tryCloudTtsProviders(params: {
+    cleanUserId: string;
+    sessionId: string;
+    generationId: number;
+    selectedVoice: VoiceProfileId;
+    text: string;
+    config: VoiceConfig;
+    abortController: AbortController;
+    preferredOrder: Array<'elevenlabs' | 'openai_tts'>;
+    fallbackFrom?: VoiceProviderId;
+  }): Promise<SpeakBackendResult | null> {
+    const capability = this.getEnvironmentVoiceCapability();
+    const isStale = () =>
+      params.abortController.signal.aborted ||
+      this.userGenerations.get(params.cleanUserId) !== params.generationId;
+
+    for (const providerId of params.preferredOrder) {
+      if (isStale()) {
+        return {
+          played: false,
+          cancelled: true,
+          stale: true,
+          sessionId: params.sessionId,
+          generationId: params.generationId,
+          selectedVoice: params.selectedVoice,
+          provider: providerId,
+          voiceId: '',
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioFormat: 'mp3',
+          message: 'TTS request aborted'
+        };
+      }
+
+      const provider =
+        providerId === 'elevenlabs' ? this.elevenLabsProvider : this.openAiTtsProvider;
+      if (!provider.isAvailable()) continue;
+
+      const res = await provider.synthesize(
+        {
+          text: params.text,
+          selectedVoice: params.selectedVoice,
+          language: params.config.language,
+          speechRate: params.config.speechRate,
+          speechVolume: params.config.speechVolume
+        },
+        { signal: params.abortController.signal, timeoutMs: 12000 }
+      );
+
+      if (res.cancelled || isStale()) {
+        return {
+          played: false,
+          cancelled: true,
+          stale: true,
+          sessionId: params.sessionId,
+          generationId: params.generationId,
+          selectedVoice: params.selectedVoice,
+          provider: providerId,
+          voiceId: res.voiceId,
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioFormat: 'mp3',
+          message: `Stale ${providerId} response discarded after cancellation`
+        };
+      }
+
+      if (res.success && res.audioBase64) {
+        if (this.activeSessions.get(params.cleanUserId)?.sessionId === params.sessionId) {
+          this.activeSessions.delete(params.cleanUserId);
+        }
+        this.providerHealthMap.set(providerId, {
+          provider: providerId,
+          available: true,
+          healthy: true,
+          latencyMs: res.latencyMs,
+          checkedAt: new Date().toISOString()
+        });
+        return {
+          played: true,
+          sessionId: params.sessionId,
+          generationId: params.generationId,
+          selectedVoice: params.selectedVoice,
+          provider: providerId,
+          voiceId: res.voiceId,
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioBase64: res.audioBase64,
+          mimeType: res.mimeType || 'audio/mpeg',
+          audioFormat: 'mp3',
+          fallbackFrom: params.fallbackFrom,
+          message: params.fallbackFrom
+            ? `${providerId} synthesized (fallback from ${params.fallbackFrom})`
+            : `${providerId} synthesized`
+        };
+      }
+
+      this.providerHealthMap.set(providerId, {
+        provider: providerId,
+        available: true,
+        healthy: false,
+        latencyMs: res.latencyMs,
+        reason: res.error,
+        checkedAt: new Date().toISOString()
+      });
+    }
+
+    return null;
   }
 
   public async speak(params: {
@@ -583,245 +719,38 @@ $synth.Dispose()
       .trim()
       .slice(0, 500);
 
-    // 1. ElevenLabs Cloud TTS (only if explicitly configured)
-    const femaleElVoiceId =
-      process.env.ELEVENLABS_FEMALE_VOICE_ID?.trim() || process.env.FEMALE_VOICE_ID?.trim();
-    const trinexElVoiceId =
-      process.env.ELEVENLABS_TRINEX_VOICE_ID?.trim() || process.env.TRINEX_VOICE_ID?.trim();
-    if (
-      provider === 'elevenlabs' &&
-      process.env.ELEVENLABS_API_KEY?.trim() &&
-      (selectedVoice === 'trinex' ? Boolean(trinexElVoiceId) : Boolean(femaleElVoiceId))
-    ) {
-      try {
-        const elVoiceId = selectedVoice === 'trinex' ? trinexElVoiceId! : femaleElVoiceId!;
-
-        const res = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(elVoiceId)}`, {
-          method: 'POST',
-          headers: {
-            'xi-api-key': process.env.ELEVENLABS_API_KEY.trim(),
-            'Content-Type': 'application/json',
-            Accept: 'audio/mpeg'
-          },
-          body: JSON.stringify({
-            text: params.text.slice(0, 800),
-            model_id: 'eleven_multilingual_v2'
-          }),
-          signal: abortController.signal
-        });
-
-        // Stale response check after async network call
-        if (
-          abortController.signal.aborted ||
-          this.userGenerations.get(cleanUserId) !== generationId
-        ) {
-          return {
-            played: false,
-            cancelled: true,
-            stale: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider,
-            voiceId: elVoiceId,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioFormat: 'mp3',
-            message: 'Stale ElevenLabs TTS response discarded after cancellation'
-          };
-        }
-
-        if (res.ok) {
-          const arrayBuf = await res.arrayBuffer();
-          if (
-            abortController.signal.aborted ||
-            this.userGenerations.get(cleanUserId) !== generationId
-          ) {
-            return {
-              played: false,
-              cancelled: true,
-              stale: true,
-              sessionId,
-              generationId,
-              selectedVoice,
-              provider,
-              voiceId: elVoiceId,
-              trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-              audioFormat: 'mp3',
-              message: 'Stale ElevenLabs audio buffer discarded after cancellation'
-            };
-          }
-
-          this.activeSessions.delete(cleanUserId);
-          this.providerHealthMap.set('elevenlabs', {
-            provider: 'elevenlabs',
-            available: true,
-            healthy: true,
-            checkedAt: new Date().toISOString()
-          });
-          return {
-            played: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider: 'elevenlabs',
-            voiceId: elVoiceId,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioBase64: Buffer.from(arrayBuf).toString('base64'),
-            mimeType: 'audio/mpeg',
-            audioFormat: 'mp3',
-            message: 'Cloud TTS synthesized'
-          };
-        }
-      } catch (err: any) {
-        if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
-          this.activeSessions.delete(cleanUserId);
-        }
-        if (err?.name === 'AbortError' || abortController.signal.aborted) {
-          return {
-            played: false,
-            cancelled: true,
-            stale: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider,
-            voiceId,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioFormat: 'mp3',
-            message: 'TTS request aborted'
-          };
-        }
-        console.warn('[VoiceSessionManager] ElevenLabs TTS notice:', err?.message || err);
-        this.providerHealthMap.set('elevenlabs', {
-          provider: 'elevenlabs',
-          available: true,
-          healthy: false,
-          reason: err?.message || 'ElevenLabs request failed',
-          checkedAt: new Date().toISOString()
-        });
-      }
+    // 1. ElevenLabs Cloud TTS (with automatic OpenAI fallback if configured)
+    if (provider === 'elevenlabs') {
+      const cloudRes = await this.tryCloudTtsProviders({
+        cleanUserId,
+        sessionId,
+        generationId,
+        selectedVoice,
+        text: params.text,
+        config,
+        abortController,
+        preferredOrder: ['elevenlabs', 'openai_tts']
+      });
+      if (cloudRes) return cloudRes;
     }
 
-    // 2. OpenAI TTS (only if explicitly configured)
-    if (
-      provider === 'openai_tts' &&
-      process.env.OPENAI_API_KEY?.trim()
-    ) {
-      const openAiVoice =
-        selectedVoice === 'trinex'
-          ? process.env.OPENAI_TTS_TRINEX_VOICE?.trim() || 'onyx'
-          : process.env.OPENAI_TTS_FEMALE_VOICE?.trim() || 'nova';
-      try {
-        const res = await fetch('https://api.openai.com/v1/audio/speech', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${process.env.OPENAI_API_KEY.trim()}`,
-            'Content-Type': 'application/json'
-          },
-          body: JSON.stringify({
-            model: 'gpt-4o-mini-tts',
-            voice: openAiVoice,
-            input: params.text.slice(0, 800),
-            response_format: 'mp3',
-            speed: Math.min(2.0, Math.max(0.5, config.speechRate ?? 1.0))
-          }),
-          signal: abortController.signal
-        });
-
-        if (
-          abortController.signal.aborted ||
-          this.userGenerations.get(cleanUserId) !== generationId
-        ) {
-          return {
-            played: false,
-            cancelled: true,
-            stale: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider,
-            voiceId: openAiVoice,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioFormat: 'mp3',
-            message: 'Stale OpenAI TTS response discarded after cancellation'
-          };
-        }
-
-        if (res.ok) {
-          const arrayBuf = await res.arrayBuffer();
-          if (
-            abortController.signal.aborted ||
-            this.userGenerations.get(cleanUserId) !== generationId
-          ) {
-            return {
-              played: false,
-              cancelled: true,
-              stale: true,
-              sessionId,
-              generationId,
-              selectedVoice,
-              provider,
-              voiceId: openAiVoice,
-              trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-              audioFormat: 'mp3',
-              message: 'Stale OpenAI audio buffer discarded'
-            };
-          }
-
-          this.activeSessions.delete(cleanUserId);
-          this.providerHealthMap.set('openai_tts', {
-            provider: 'openai_tts',
-            available: true,
-            healthy: true,
-            checkedAt: new Date().toISOString()
-          });
-          return {
-            played: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider: 'openai_tts',
-            voiceId: openAiVoice,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioBase64: Buffer.from(arrayBuf).toString('base64'),
-            mimeType: 'audio/mpeg',
-            audioFormat: 'mp3',
-            message: 'OpenAI TTS synthesized'
-          };
-        }
-      } catch (err: any) {
-        if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
-          this.activeSessions.delete(cleanUserId);
-        }
-        if (err?.name === 'AbortError' || abortController.signal.aborted) {
-          return {
-            played: false,
-            cancelled: true,
-            stale: true,
-            sessionId,
-            generationId,
-            selectedVoice,
-            provider,
-            voiceId: openAiVoice,
-            trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
-            audioFormat: 'mp3',
-            message: 'OpenAI TTS request aborted'
-          };
-        }
-        console.warn('[VoiceSessionManager] OpenAI TTS notice:', err?.message || err);
-        this.providerHealthMap.set('openai_tts', {
-          provider: 'openai_tts',
-          available: true,
-          healthy: false,
-          reason: err?.message || 'OpenAI TTS request failed',
-          checkedAt: new Date().toISOString()
-        });
-      }
+    // 2. OpenAI TTS
+    if (provider === 'openai_tts') {
+      const cloudRes = await this.tryCloudTtsProviders({
+        cleanUserId,
+        sessionId,
+        generationId,
+        selectedVoice,
+        text: params.text,
+        config,
+        abortController,
+        preferredOrder: ['openai_tts']
+      });
+      if (cloudRes) return cloudRes;
     }
 
-    // 3. Native Windows SAPI (only when windows_sapi is explicitly requested or platform fallback)
+    // 3. Windows SAPI (verified WAV synthesis in production, or legacy mock runner when injected in unit tests)
     if (provider === 'windows_sapi' && process.platform === 'win32') {
-      // Single local speaker lock across all users/tabs
       this.stopSpeakerLockIfActive('superseded_by_speaker_lock');
       this.activeSessions.set(cleanUserId, session);
       this.activeSpeakerSession = session;
@@ -830,46 +759,158 @@ $synth.Dispose()
         selectedVoice === 'female'
           ? process.env.FEMALE_VOICE_ID?.trim() || DEFAULT_FEMALE_SAPI_VOICE
           : process.env.TRINEX_VOICE_ID?.trim() || DEFAULT_TRINEX_SAPI_VOICE;
-      const installedSapi = this.getInstalledSapiVoices();
-      const candidates = rawTarget.split(',').map((s) => s.trim()).filter(Boolean);
-      const matchedSapi = candidates.find((c) =>
-        installedSapi.some(
-          (v) => v.id.toLowerCase() === c.toLowerCase() || v.name.toLowerCase() === c.toLowerCase()
-        )
-      );
-      const sapiVoice =
-        matchedSapi ||
-        (selectedVoice === 'female' ? DEFAULT_FEMALE_SAPI_VOICE : DEFAULT_TRINEX_SAPI_VOICE);
-      const proc = this.sapiRunner.spawnSpeak(cleanText, sapiVoice, {
-        rate: config.speechRate,
-        volume: config.speechVolume
-      });
-      session.childProcess = proc;
 
-      proc.once('exit', () => {
-        if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
-          this.activeSessions.delete(cleanUserId);
-        }
-        if (this.activeSpeakerSession?.sessionId === sessionId) {
-          this.activeSpeakerSession = null;
-        }
+      if (this.hasCustomSapiRunner && this.sapiRunner) {
+        const installedSapi = this.getInstalledSapiVoices();
+        const candidates = rawTarget.split(',').map((s) => s.trim()).filter(Boolean);
+        const matchedSapi = candidates.find((c) =>
+          installedSapi.some(
+            (v) => v.id.toLowerCase() === c.toLowerCase() || v.name.toLowerCase().includes(c.toLowerCase())
+          )
+        );
+        const sapiVoice =
+          matchedSapi ||
+          (selectedVoice === 'female' ? DEFAULT_FEMALE_SAPI_VOICE : DEFAULT_TRINEX_SAPI_VOICE);
+
+        const proc = this.sapiRunner.spawnSpeak(cleanText, sapiVoice, {
+          rate: config.speechRate,
+          volume: config.speechVolume
+        });
+        session.childProcess = proc;
+
+        proc.once('exit', (code) => {
+          if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
+            this.activeSessions.delete(cleanUserId);
+          }
+          if (this.activeSpeakerSession?.sessionId === sessionId) {
+            this.activeSpeakerSession = null;
+          }
+          if (typeof code === 'number' && code !== 0) {
+            this.providerHealthMap.set('windows_sapi', {
+              provider: 'windows_sapi',
+              available: true,
+              healthy: false,
+              reason: `SAPI runner exited with code ${code}`,
+              checkedAt: new Date().toISOString()
+            });
+          }
+        });
+
+        return {
+          played: true,
+          sessionId,
+          generationId,
+          selectedVoice,
+          provider: 'windows_sapi',
+          voiceId: sapiVoice,
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioFormat: 'wav',
+          message: `Windows SAPI speech dispatched (${sapiVoice})`
+        };
+      }
+
+      // Production verified WAV synthesis via WindowsSAPIProvider
+      const sapiTimeoutMs = Math.min(30000, Math.max(8000, cleanText.length * 140));
+      const sapiResult = await this.windowsSapiProvider.synthesize(
+        {
+          text: params.text.slice(0, 800),
+          selectedVoice,
+          language: config.language,
+          speechRate: config.speechRate,
+          speechVolume: config.speechVolume,
+          voiceId: rawTarget
+        },
+        { signal: abortController.signal, timeoutMs: sapiTimeoutMs }
+      );
+
+      if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
+        this.activeSessions.delete(cleanUserId);
+      }
+      if (this.activeSpeakerSession?.sessionId === sessionId) {
+        this.activeSpeakerSession = null;
+      }
+
+      if (sapiResult.cancelled || abortController.signal.aborted || this.userGenerations.get(cleanUserId) !== generationId) {
+        return {
+          played: false,
+          cancelled: true,
+          stale: true,
+          sessionId,
+          generationId,
+          selectedVoice,
+          provider: 'windows_sapi',
+          voiceId: sapiResult.voiceId,
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioFormat: 'wav',
+          message: 'Windows SAPI speech cancelled'
+        };
+      }
+
+      if (sapiResult.success && sapiResult.audioBase64) {
+        this.providerHealthMap.set('windows_sapi', {
+          provider: 'windows_sapi',
+          available: true,
+          healthy: true,
+          latencyMs: sapiResult.latencyMs,
+          checkedAt: new Date().toISOString()
+        });
+        return {
+          played: true,
+          sessionId,
+          generationId,
+          selectedVoice,
+          provider: 'windows_sapi',
+          voiceId: sapiResult.voiceId,
+          trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
+          audioBase64: sapiResult.audioBase64,
+          mimeType: sapiResult.mimeType || 'audio/wav',
+          audioFormat: 'wav',
+          message: `Windows SAPI synthesized WAV (${sapiResult.voiceId})`
+        };
+      }
+
+      // SAPI failed -> update health & try Cloud TTS fallback before reporting failure
+      const sapiError = sanitizeVoiceErrorMessage(sapiResult.error || 'Windows SAPI failed');
+      this.providerHealthMap.set('windows_sapi', {
+        provider: 'windows_sapi',
+        available: Boolean(this.windowsSapiProvider.getCachedProbe()?.available),
+        healthy: false,
+        latencyMs: sapiResult.latencyMs,
+        reason: sapiError,
+        checkedAt: new Date().toISOString()
       });
+
+      const cloudFallback = await this.tryCloudTtsProviders({
+        cleanUserId,
+        sessionId,
+        generationId,
+        selectedVoice,
+        text: params.text,
+        config,
+        abortController,
+        preferredOrder: ['elevenlabs', 'openai_tts'],
+        fallbackFrom: 'windows_sapi'
+      });
+      if (cloudFallback) return cloudFallback;
 
       return {
-        played: true,
+        played: false,
         sessionId,
         generationId,
         selectedVoice,
         provider: 'windows_sapi',
-        voiceId: sapiVoice,
+        voiceId: sapiResult.voiceId,
         trinexCustomVoiceConfigured: capability.trinexVoice.customVoiceConfigured,
         audioFormat: 'wav',
-        message: `Windows SAPI speech dispatched (${sapiVoice})`
+        error: sapiError,
+        message: `Windows SAPI failed: ${sapiError}`
       };
     }
 
     // 4. Web Speech mode: browser AudioPlaybackManager handles synthesis directly so server does NOT double-play!
-    this.activeSessions.delete(cleanUserId);
+    if (this.activeSessions.get(cleanUserId)?.sessionId === sessionId) {
+      this.activeSessions.delete(cleanUserId);
+    }
     return {
       played: false,
       sessionId,

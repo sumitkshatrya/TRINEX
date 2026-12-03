@@ -4,7 +4,9 @@ import {
   LanguageDetector,
   VOICE_ONBOARDING_PROMPT,
   generateTimeBasedGreeting,
+  getSupportedAudioMimeTypes,
   isValidIanaTimezone,
+  normalizeAudioMimeType,
   resolveEffectiveTimezone
 } from '@deskpilot/voice-engine';
 import {
@@ -15,6 +17,8 @@ import {
 } from '@deskpilot/shared-types';
 import { AppState } from '../state.js';
 import { validateBody } from '../middleware/validation.js';
+
+export { normalizeAudioMimeType };
 
 const VoiceSpeakSchema = z.object({
   text: z
@@ -61,37 +65,6 @@ const VoiceStopSchema = z.object({
   userId: z.string().min(1).optional(),
   reason: z.string().optional()
 });
-
-const ALLOWED_AUDIO_MIME_BASES = new Map<string, { normalizedMime: string; ext: string; format: string }>([
-  ['audio/webm', { normalizedMime: 'audio/webm', ext: 'webm', format: 'webm' }],
-  ['audio/mp4', { normalizedMime: 'audio/mp4', ext: 'mp4', format: 'mp4' }],
-  ['audio/m4a', { normalizedMime: 'audio/mp4', ext: 'm4a', format: 'mp4' }],
-  ['audio/x-m4a', { normalizedMime: 'audio/mp4', ext: 'm4a', format: 'mp4' }],
-  ['audio/aac', { normalizedMime: 'audio/aac', ext: 'aac', format: 'aac' }],
-  ['audio/wav', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
-  ['audio/x-wav', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
-  ['audio/wave', { normalizedMime: 'audio/wav', ext: 'wav', format: 'wav' }],
-  ['audio/mpeg', { normalizedMime: 'audio/mpeg', ext: 'mp3', format: 'mp3' }],
-  ['audio/mp3', { normalizedMime: 'audio/mpeg', ext: 'mp3', format: 'mp3' }],
-  ['audio/ogg', { normalizedMime: 'audio/ogg', ext: 'ogg', format: 'ogg' }]
-]);
-
-export function normalizeAudioMimeType(rawMime?: string): {
-  valid: boolean;
-  normalizedMime: string;
-  ext: string;
-  format: string;
-} {
-  const cleaned = String(rawMime || 'audio/webm')
-    .trim()
-    .toLowerCase();
-  const base = cleaned.split(';')[0]?.trim() || '';
-  const match = ALLOWED_AUDIO_MIME_BASES.get(base);
-  if (!match) {
-    return { valid: false, normalizedMime: base, ext: 'webm', format: 'webm' };
-  }
-  return { valid: true, ...match };
-}
 
 const VoiceTranscribeAudioSchema = z.object({
   audioBase64: z
@@ -143,12 +116,12 @@ export function createVoiceRouter(state: AppState): Router {
     res.json({
       success: true,
       supportedLanguages: ['hi', 'hinglish', 'en'],
-      nativeTtsAvailable: process.platform === 'win32',
+      nativeTtsAvailable: catalog.availableProviders.includes('windows_sapi'),
       speechRecognitionMode: 'hybrid_web_and_local',
       aiVoiceApiKeyConfigured: Boolean(
-        process.env.OPENAI_API_KEY ||
-          process.env.GEMINI_API_KEY ||
-          process.env.OPENROUTER_API_KEY
+        process.env.OPENAI_API_KEY?.trim() ||
+          process.env.GEMINI_API_KEY?.trim() ||
+          process.env.OPENROUTER_API_KEY?.trim()
       ),
       onboardingPrompt: VOICE_ONBOARDING_PROMPT,
       voiceConfig,
@@ -167,11 +140,15 @@ export function createVoiceRouter(state: AppState): Router {
     });
   });
 
-  // Voice provider health & capability diagnostics
-  router.get('/voice/diagnostics', (req, res) => {
+  // Voice provider health & capability diagnostics (actively refreshes Windows SAPI probe when requested)
+  router.get('/voice/diagnostics', async (req, res) => {
     const userId = resolveUserId(req);
-    const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
+    const forceRefresh = req.query?.refresh === 'true' || req.query?.refresh === '1';
+    const catalog = await state.voiceSessionManager.refreshCapabilities(forceRefresh);
     const voiceConfig = state.voiceSessionManager.getConfig(userId);
+    const sttHealth = state.voiceSessionManager.sttOrchestrator.getHealthSnapshots();
+    const sapiProbe = state.voiceSessionManager.windowsSapiProvider.getCachedProbe();
+
     res.json({
       success: true,
       platform: process.platform,
@@ -180,8 +157,18 @@ export function createVoiceRouter(state: AppState): Router {
           process.env.OPENAI_API_KEY?.trim() ||
           process.env.GEMINI_API_KEY?.trim()
       ),
-      supportedUploadMimeTypes: Array.from(ALLOWED_AUDIO_MIME_BASES.keys()),
+      supportedUploadMimeTypes: getSupportedAudioMimeTypes(),
       providerHealth: catalog.providerHealth || [],
+      sttProviderHealth: sttHealth,
+      windowsSapi: sapiProbe
+        ? {
+            available: sapiProbe.available,
+            powershellFound: Boolean(sapiProbe.powershellPath),
+            voiceCount: sapiProbe.voices.length,
+            error: sapiProbe.error,
+            checkedAt: sapiProbe.checkedAt
+          }
+        : null,
       activeProvider: catalog.activeProvider,
       availableProviders: catalog.availableProviders,
       voiceConfig,
@@ -298,7 +285,7 @@ export function createVoiceRouter(state: AppState): Router {
     });
   });
 
-  // Text-To-Speech (Single active session, strict voice isolation, cloud or SAPI fallback)
+  // Text-To-Speech (Single active session, strict voice isolation, cloud or verified SAPI fallback)
   router.post('/voice/speak', validateBody(VoiceSpeakSchema), async (req, res) => {
     const userId = resolveUserId(req);
     const { text, language = 'en', voice, provider, sessionId } = req.body;
@@ -314,7 +301,7 @@ export function createVoiceRouter(state: AppState): Router {
       });
 
       res.json({
-        success: !result.cancelled,
+        success: !result.cancelled && !result.error,
         ...result,
         text
       });
@@ -323,203 +310,59 @@ export function createVoiceRouter(state: AppState): Router {
     }
   });
 
-  // Audio stream transcription endpoint (accepts base64 audio payload)
+  // Audio stream transcription endpoint with independent per-provider timeouts & client-disconnect cancellation
   router.post('/voice/transcribe-audio', validateBody(VoiceTranscribeAudioSchema), async (req, res) => {
-    const requestAbort = new AbortController();
+    const clientAbort = new AbortController();
+    const onDisconnect = () => {
+      if (!res.writableEnded && !clientAbort.signal.aborted) {
+        clientAbort.abort('client_disconnected');
+      }
+    };
+    req.on('aborted', onDisconnect);
     res.on('close', () => {
       if (!res.writableFinished) {
-        requestAbort.abort('client_disconnected');
+        onDisconnect();
       }
     });
 
     try {
       const { audioBase64, mimeType = 'audio/webm', promptHint } = req.body;
       const mimeMeta = normalizeAudioMimeType(mimeType);
-      const cleanMime = mimeMeta.normalizedMime;
-      const audioFormat = mimeMeta.format;
 
-      const providerErrors: string[] = [];
+      const sttResult = await state.voiceSessionManager.sttOrchestrator.transcribeWithFallback(
+        {
+          audioBase64,
+          mimeType,
+          normalizedMime: mimeMeta.normalizedMime,
+          ext: mimeMeta.ext,
+          format: mimeMeta.format,
+          promptHint
+        },
+        clientAbort.signal
+      );
 
-      // 1. Check if OpenRouter API Key is configured (uses multimodal Gemini audio models for Hindi/Hinglish/English)
-      if (process.env.OPENROUTER_API_KEY && process.env.OPENROUTER_API_KEY.trim() !== '') {
-        const candidateModels = [
-          process.env.OPENROUTER_AUDIO_MODEL?.trim(),
-          'google/gemini-3.8-flash',
-          'google/gemini-4-neon'
-        ].filter((m, idx, arr): m is string => Boolean(m) && arr.indexOf(m) === idx);
-
-        for (const modelId of candidateModels) {
-          try {
-            const timeout = setTimeout(() => requestAbort.abort('timeout'), 12000);
-
-            const openRouterRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-              method: 'POST',
-              headers: {
-                Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
-                'Content-Type': 'application/json',
-                'HTTP-Referer': 'https://trinex.ai',
-                'X-Title': 'TRINEX AI Voice Engine'
-              },
-              body: JSON.stringify({
-                model: modelId,
-                max_tokens: 80,
-                temperature: 0.1,
-                messages: [
-                  {
-                    role: 'user',
-                    content: [
-                      {
-                        type: 'text',
-                        text: 'Transcribe this voice audio recording accurately. The speaker is talking to their AI assistant TRINEX in Hindi, Hinglish, or English (for example: "Trinex, VS Code open karo", "Hey Trinex, Notepad chalao", "Trinex, YouTube open karo", "Trinex, mission delete karo"). Return ONLY the exact spoken command or sentence, without markdown, quotes, formatting or introductory commentary. If the audio is silent or no speech is audible, return EMPTY.'
-                      },
-                      {
-                        type: 'input_audio',
-                        input_audio: {
-                          data: audioBase64,
-                          format: audioFormat
-                        }
-                      }
-                    ]
-                  }
-                ]
-              }),
-              signal: requestAbort.signal
-            });
-            clearTimeout(timeout);
-
-            if (openRouterRes.ok) {
-              const data = (await openRouterRes.json()) as any;
-              let transcript = data.choices?.[0]?.message?.content?.trim() || '';
-              transcript = transcript.replace(/^["'`]|["'`]$/g, '').trim();
-
-              if (transcript && transcript.toUpperCase() !== 'EMPTY' && transcript.length > 1) {
-                const language = LanguageDetector.detect(transcript);
-                const normalized = LanguageDetector.normalizeIntent(transcript);
-
-                res.json({
-                  success: true,
-                  rawTranscript: transcript,
-                  language,
-                  normalizedIntent: normalized,
-                  mimeType: cleanMime,
-                  provider: `openrouter:${modelId}`
-                });
-                return;
-              }
-              break;
-            } else {
-              const errData = (await openRouterRes.json().catch(() => ({}))) as any;
-              const errMsg = errData?.error?.message || `HTTP ${openRouterRes.status}`;
-              providerErrors.push(`OpenRouter (${modelId}): ${errMsg}`);
-              console.warn('[Voice API] OpenRouter transcription notice:', openRouterRes.status, errMsg);
-              // Stop retrying other models if balance/auth error (401/402)
-              if (openRouterRes.status === 401 || openRouterRes.status === 402) {
-                break;
-              }
-            }
-          } catch (err: any) {
-            if (requestAbort.signal.aborted) {
-              return;
-            }
-            providerErrors.push(`OpenRouter (${modelId}): ${err.message}`);
-            console.warn('[Voice API] OpenRouter audio transcription notice:', err.message);
-          }
-        }
+      if (sttResult.cancelled || clientAbort.signal.aborted || res.writableEnded) {
+        return;
       }
 
-      // 2. Check if OpenAI API Key is present for Whisper
-      if (process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim() !== '') {
-        try {
-          const audioBuffer = Buffer.from(audioBase64, 'base64');
-          const formData = new FormData();
-          const blob = new Blob([audioBuffer], { type: cleanMime });
-          formData.append('file', blob, `recording.${mimeMeta.ext}`);
-          formData.append('model', 'whisper-1');
-          formData.append(
-            'prompt',
-            promptHint || 'TRINEX automation: VS Code open karo, Notepad chalao, Inspect project'
-          );
+      if (sttResult.success && sttResult.transcript) {
+        const language = LanguageDetector.detect(sttResult.transcript);
+        const normalized = LanguageDetector.normalizeIntent(sttResult.transcript);
 
-          const whisperRes = await fetch('https://api.openai.com/v1/audio/transcriptions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
-            },
-            body: formData,
-            signal: requestAbort.signal
-          });
-
-          if (whisperRes.ok) {
-            const whisperData = (await whisperRes.json()) as { text: string };
-            const transcript = whisperData.text || '';
-            const language = LanguageDetector.detect(transcript);
-            const normalized = LanguageDetector.normalizeIntent(transcript);
-
-            res.json({
-              success: true,
-              rawTranscript: transcript,
-              language,
-              normalizedIntent: normalized,
-              mimeType: cleanMime,
-              provider: 'openai_whisper'
-            });
-            return;
-          }
-        } catch (err: any) {
-          if (requestAbort.signal.aborted) return;
-          console.warn('[Voice API] OpenAI Whisper transcription error:', err.message);
-        }
+        res.json({
+          success: true,
+          rawTranscript: sttResult.transcript,
+          language,
+          normalizedIntent: normalized,
+          mimeType: mimeMeta.normalizedMime,
+          provider: sttResult.provider,
+          attempts: sttResult.attempts,
+          totalLatencyMs: sttResult.totalLatencyMs
+        });
+        return;
       }
 
-      // 3. Check if Gemini API key is configured
-      if (process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim() !== '') {
-        try {
-          const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${process.env.GEMINI_API_KEY}`;
-          const geminiRes = await fetch(geminiUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              contents: [
-                {
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType: cleanMime,
-                        data: audioBase64
-                      }
-                    },
-                    {
-                      text: 'Transcribe this voice audio accurately. It may be in Hindi, Hinglish, or English. Return only the exact spoken words.'
-                    }
-                  ]
-                }
-              ]
-            }),
-            signal: requestAbort.signal
-          });
-
-          if (geminiRes.ok) {
-            const geminiData = (await geminiRes.json()) as any;
-            const transcript = geminiData.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-            const language = LanguageDetector.detect(transcript);
-            const normalized = LanguageDetector.normalizeIntent(transcript);
-
-            res.json({
-              success: true,
-              rawTranscript: transcript,
-              language,
-              normalizedIntent: normalized,
-              provider: 'gemini_audio'
-            });
-            return;
-          }
-        } catch (err: any) {
-          if (requestAbort.signal.aborted) return;
-          console.warn('[Voice API] Gemini Audio transcription error:', err.message);
-        }
-      }
-
-      // 4. Fallback if a prompt hint was provided
+      // Prompt hint fallback only when audio itself was not recognized
       if (promptHint && promptHint.trim()) {
         const language = LanguageDetector.detect(promptHint);
         const normalized = LanguageDetector.normalizeIntent(promptHint);
@@ -533,19 +376,37 @@ export function createVoiceRouter(state: AppState): Router {
         return;
       }
 
-      // 5. Silent frame or cloud provider failure
-      res.json({
+      const providerHealth = state.voiceSessionManager.sttOrchestrator.getHealthSnapshots();
+      if (sttResult.emptyAudio || sttResult.configuredProviderCount === 0) {
+        res.json({
+          success: false,
+          rawTranscript: '',
+          emptyAudio: Boolean(sttResult.emptyAudio),
+          cloudTranscriptionConfigured: sttResult.configuredProviderCount > 0,
+          attempts: sttResult.attempts,
+          providerHealth,
+          message:
+            sttResult.configuredProviderCount === 0
+              ? 'No cloud STT API key configured. Browser Speech Recognition / Push-to-Talk remains active.'
+              : 'No audible speech was recognized. Continuous listening remains active.'
+        });
+        return;
+      }
+
+      const status = sttResult.deadlineExceeded ? 504 : 502;
+      res.status(status).json({
         success: false,
         rawTranscript: '',
-        cloudProviderError: providerErrors.length > 0 ? providerErrors[0] : undefined,
-        message:
-          providerErrors.length > 0
-            ? `Cloud STT unavailable (${providerErrors[0]}). Browser Speech Recognition / Push-to-Talk remains active.`
-            : 'No audible speech was recognized. Continuous listening remains active.'
+        cloudProviderError: sttResult.errors[0] || 'All STT providers failed',
+        providerErrors: sttResult.errors,
+        attempts: sttResult.attempts,
+        providerHealth,
+        totalLatencyMs: sttResult.totalLatencyMs,
+        message: `Cloud STT unavailable (${sttResult.errors[0] || 'provider failure'}). Browser Speech Recognition / Push-to-Talk remains active.`
       });
     } catch (err: any) {
-      if (!res.headersSent) {
-        res.status(500).json({ success: false, error: err.message });
+      if (!res.headersSent && !clientAbort.signal.aborted) {
+        res.status(500).json({ success: false, error: err?.message || 'Transcription failed' });
       }
     }
   });

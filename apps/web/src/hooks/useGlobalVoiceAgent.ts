@@ -21,7 +21,10 @@ import {
   createAdaptiveVadState,
   detectSpeechRecognitionClass,
   evaluateAdaptiveVadFrame,
+  getMediaStreamWithFallback,
   listAudioInputDevices,
+  normalizeAudioCaptureError,
+  queryMicrophonePermission,
   selectBestMediaRecorderMimeType
 } from '../services/VoiceCapabilities';
 
@@ -70,9 +73,13 @@ export interface VoiceDiagnosticsState {
   mediaRecorderSupported: boolean;
   selectedMimeType: string | null;
   audioContextState: string;
+  sampleRate?: number;
+  channelCount?: number;
+  activeMicLabel?: string;
   noiseFloor: number;
   adaptiveThreshold: number;
   micPermissionState: 'unknown' | 'granted' | 'denied' | 'unavailable';
+  lastErrorCode?: string;
   deviceVoiceAvailability: ReturnType<typeof audioPlaybackManager.getDeviceVoiceAvailability>;
 }
 
@@ -585,6 +592,19 @@ export function useGlobalVoiceAgent(
         }
 
         if (!res.ok) {
+          const errPayload = await res.json().catch(() => null);
+          if (errPayload && typeof errPayload === 'object') {
+            const msg =
+              errPayload.message ||
+              errPayload.cloudProviderError ||
+              errPayload.error ||
+              `Transcription service returned HTTP ${res.status}`;
+            showTransientFeedback(msg, 4000);
+            updateDiagnostics({ lastErrorCode: 'STT_PROVIDER_ERROR' });
+            isProcessingRef.current = false;
+            audioPlaybackManager.setProcessingState(false);
+            return;
+          }
           throw new Error(`Transcription service returned HTTP ${res.status}`);
         }
 
@@ -739,14 +759,33 @@ export function useGlobalVoiceAgent(
         audioChunksRef.current = [];
 
         try {
-          const mr = chosenMime
-            ? new MediaRecorder(streamRef.current, { mimeType: chosenMime })
-            : new MediaRecorder(streamRef.current);
+          let mr: MediaRecorder;
+          try {
+            mr = chosenMime
+              ? new MediaRecorder(streamRef.current, { mimeType: chosenMime })
+              : new MediaRecorder(streamRef.current);
+          } catch {
+            mr = new MediaRecorder(streamRef.current);
+          }
           mediaRecorderRef.current = mr;
 
           mr.ondataavailable = (e) => {
             if (e.data && e.data.size > 0) {
               audioChunksRef.current.push(e.data);
+            }
+          };
+
+          mr.onerror = (ev: any) => {
+            const recErr = ev?.error?.message || ev?.message || 'MediaRecorder encoding error';
+            console.warn('[Hands-Free] MediaRecorder slice error:', recErr);
+            isRecordingSliceRef.current = false;
+            if (mediaRecorderRef.current === mr) {
+              mediaRecorderRef.current = null;
+            }
+            if (isMountedRef.current) {
+              setIsListening(false);
+              audioPlaybackManager.setListeningState(false);
+              updateDiagnostics({ lastErrorCode: 'RECORDER_UNSUPPORTED' });
             }
           };
 
@@ -774,6 +813,7 @@ export function useGlobalVoiceAgent(
           isRecordingSliceRef.current = false;
           setIsListening(false);
           audioPlaybackManager.setListeningState(false);
+          updateDiagnostics({ lastErrorCode: 'RECORDER_UNSUPPORTED' });
         }
       } else if (
         isRecordingSliceRef.current &&
@@ -906,7 +946,7 @@ export function useGlobalVoiceAgent(
         }
 
         if (audioPlaybackManager.isCurrentlySpeaking()) {
-          if (currentSpeech.length < 2) {
+          if (currentSpeech.length < 3 && !/^(no|ok|hi)$/i.test(currentSpeech)) {
             return;
           }
           void audioPlaybackManager.stopAll('mic_interruption');
@@ -1078,6 +1118,12 @@ export function useGlobalVoiceAgent(
           audioPlaybackManager.setErrorState(null);
         }
 
+        const permState = await queryMicrophonePermission();
+        if (permState === 'denied') {
+          const deniedErr = new DOMException('Microphone permission denied', 'NotAllowedError');
+          throw deniedErr;
+        }
+
         const cfg = audioPlaybackManager.getSnapshot().config;
         const targetDeviceId = overrideDeviceId ?? cfg.preferredMicDeviceId;
 
@@ -1087,24 +1133,61 @@ export function useGlobalVoiceAgent(
         }
 
         if (!streamRef.current || !streamRef.current.active) {
-          const audioConstraints: MediaTrackConstraints = {
-            echoCancellation: cfg.echoCancellation ?? true,
-            noiseSuppression: cfg.noiseSuppression ?? true,
-            autoGainControl: true
-          };
-          if (targetDeviceId && targetDeviceId !== 'default') {
-            audioConstraints.deviceId = { ideal: targetDeviceId };
-          }
-
-          const stream = await navigator.mediaDevices.getUserMedia({
-            audio: audioConstraints
-          });
+          const { stream, usedFallbackConstraints } = await getMediaStreamWithFallback(
+            navigator.mediaDevices,
+            {
+              echoCancellation: cfg.echoCancellation ?? true,
+              noiseSuppression: cfg.noiseSuppression ?? true,
+              preferredDeviceId: targetDeviceId
+            }
+          );
           if (!isMountedRef.current || initGen !== micInitGenRef.current) {
             stream.getTracks().forEach((t) => t.stop());
             return;
           }
           streamRef.current = stream;
-          updateDiagnostics({ micPermissionState: 'granted' });
+
+          const audioTrack = stream.getAudioTracks()[0];
+          if (audioTrack) {
+            const settings = typeof audioTrack.getSettings === 'function' ? audioTrack.getSettings() : {};
+            updateDiagnostics({
+              micPermissionState: 'granted',
+              sampleRate: settings.sampleRate,
+              channelCount: settings.channelCount,
+              activeMicLabel: audioTrack.label || 'Active Microphone',
+              lastErrorCode: usedFallbackConstraints ? 'MIC_OVERCONSTRAINED' : undefined
+            });
+
+            audioTrack.onended = () => {
+              if (!isMountedRef.current || initGen !== micInitGenRef.current) return;
+              if (handsFreeRef.current) {
+                const msg =
+                  'Microphone stream disconnected. Reconnect microphone or click Restart Voice.';
+                setMicError(msg);
+                setVoiceFeedbackText(msg);
+                updateDiagnostics({
+                  micPermissionState: 'unavailable',
+                  lastErrorCode: 'MIC_DISCONNECTED'
+                });
+                if (streamRef.current === stream) {
+                  streamRef.current = null;
+                }
+              }
+            };
+            audioTrack.onmute = () => {
+              if (isMountedRef.current && handsFreeRef.current) {
+                setVoiceFeedbackText('Microphone muted by OS/headset.');
+              }
+            };
+            audioTrack.onunmute = () => {
+              if (isMountedRef.current && handsFreeRef.current) {
+                setVoiceFeedbackText('Microphone active again.');
+              }
+            };
+          } else {
+            updateDiagnostics({ micPermissionState: 'granted', lastErrorCode: undefined });
+          }
+
           const devices = await listAudioInputDevices();
           if (!isMountedRef.current || initGen !== micInitGenRef.current) return;
           setAudioInputDevices(devices);
@@ -1116,17 +1199,46 @@ export function useGlobalVoiceAgent(
 
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx && (!audioContextRef.current || audioContextRef.current.state === 'closed')) {
-          const ctx = new AudioCtx();
-          audioContextRef.current = ctx;
-          if (ctx.state === 'suspended') {
-            void ctx.resume().catch(() => {});
+          try {
+            const ctx = new AudioCtx();
+            audioContextRef.current = ctx;
+            ctx.onstatechange = () => {
+              if (isMountedRef.current) {
+                updateDiagnostics({
+                  audioContextState: ctx.state,
+                  sampleRate: ctx.sampleRate || undefined
+                });
+              }
+            };
+            if (ctx.state === 'suspended') {
+              void ctx
+                .resume()
+                .then(() => {
+                  if (isMountedRef.current) {
+                    updateDiagnostics({
+                      audioContextState: ctx.state,
+                      sampleRate: ctx.sampleRate || undefined
+                    });
+                  }
+                })
+                .catch(() => {});
+            }
+            const source = ctx.createMediaStreamSource(streamRef.current);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 128;
+            source.connect(analyser);
+            analyserRef.current = analyser;
+            updateDiagnostics({
+              audioContextState: ctx.state,
+              sampleRate: ctx.sampleRate || undefined
+            });
+          } catch (ctxErr: any) {
+            console.warn('[Hands-Free] AudioContext initialization error:', ctxErr?.message || ctxErr);
+            updateDiagnostics({
+              audioContextState: 'failed',
+              lastErrorCode: 'AUDIO_CONTEXT_FAILED'
+            });
           }
-          const source = ctx.createMediaStreamSource(streamRef.current);
-          const analyser = ctx.createAnalyser();
-          analyser.fftSize = 128;
-          source.connect(analyser);
-          analyserRef.current = analyser;
-          updateDiagnostics({ audioContextState: ctx.state });
         }
 
         startContinuousVadLoop();
@@ -1134,28 +1246,19 @@ export function useGlobalVoiceAgent(
           initSpeechRecognition();
         }
       } catch (err: any) {
-        const errName = err?.name || '';
-        const msg =
-          errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
-            ? 'Microphone permission denied. Allow microphone access in browser settings and click Restart Voice.'
-            : errName === 'NotFoundError' || errName === 'DevicesNotFoundError'
-            ? 'No microphone input device detected. Connect a mic or headset and retry.'
-            : errName === 'NotReadableError'
-            ? 'Microphone is busy in another application.'
-            : `Microphone initialization error: ${err?.message || err}`;
-        console.warn('[Hands-Free] Mic access notice:', msg);
+        const normalized = normalizeAudioCaptureError(err);
+        console.warn('[Hands-Free] Mic access notice:', normalized.message);
         if (isMountedRef.current) {
-          setMicError(msg);
+          setMicError(normalized.message);
           setIsHandsFree(false);
           handsFreeRef.current = false;
           updateDiagnostics({
             micPermissionState:
-              errName === 'NotAllowedError' || errName === 'PermissionDeniedError'
-                ? 'denied'
-                : 'unavailable'
+              normalized.code === 'MIC_PERMISSION_DENIED' ? 'denied' : 'unavailable',
+            lastErrorCode: normalized.code
           });
-          audioPlaybackManager.setErrorState(msg);
-          setVoiceFeedbackText(msg);
+          audioPlaybackManager.setErrorState(normalized.message);
+          setVoiceFeedbackText(normalized.message);
         }
       }
     },
@@ -1270,17 +1373,13 @@ export function useGlobalVoiceAgent(
       setMicError(null);
       if (!streamRef.current || !streamRef.current.active) {
         const cfg = audioPlaybackManager.getSnapshot().config;
-        streamRef.current = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: cfg.echoCancellation ?? true,
-            noiseSuppression: cfg.noiseSuppression ?? true,
-            autoGainControl: true,
-            ...(cfg.preferredMicDeviceId && cfg.preferredMicDeviceId !== 'default'
-              ? { deviceId: { ideal: cfg.preferredMicDeviceId } }
-              : {})
-          }
+        const { stream } = await getMediaStreamWithFallback(navigator.mediaDevices, {
+          echoCancellation: cfg.echoCancellation ?? true,
+          noiseSuppression: cfg.noiseSuppression ?? true,
+          preferredDeviceId: cfg.preferredMicDeviceId
         });
-        updateDiagnostics({ micPermissionState: 'granted' });
+        streamRef.current = stream;
+        updateDiagnostics({ micPermissionState: 'granted', lastErrorCode: undefined });
       }
 
       const mime = selectBestMediaRecorderMimeType();
@@ -1336,9 +1435,14 @@ export function useGlobalVoiceAgent(
         }
       }
 
-      const mr = mime
-        ? new MediaRecorder(streamRef.current, { mimeType: mime })
-        : new MediaRecorder(streamRef.current);
+      let mr: MediaRecorder;
+      try {
+        mr = mime
+          ? new MediaRecorder(streamRef.current, { mimeType: mime })
+          : new MediaRecorder(streamRef.current);
+      } catch {
+        mr = new MediaRecorder(streamRef.current);
+      }
       pttRecorderRef.current = mr;
       pushToTalkRef.current = true;
       setIsPushToTalkActive(true);
@@ -1350,6 +1454,15 @@ export function useGlobalVoiceAgent(
         if (ev.data && ev.data.size > 0) {
           pttChunksRef.current.push(ev.data);
         }
+      };
+
+      mr.onerror = () => {
+        pushToTalkRef.current = false;
+        setIsPushToTalkActive(false);
+        setIsListening(false);
+        audioPlaybackManager.setListeningState(false);
+        updateDiagnostics({ lastErrorCode: 'RECORDER_UNSUPPORTED' });
+        setMicError('Push-to-Talk audio recorder encountered a codec error.');
       };
 
       mr.onstop = () => {
@@ -1401,7 +1514,9 @@ export function useGlobalVoiceAgent(
     } catch (err: any) {
       pushToTalkRef.current = false;
       setIsPushToTalkActive(false);
-      setMicError(err?.message || 'Unable to start Push-to-Talk microphone.');
+      const normalized = normalizeAudioCaptureError(err);
+      updateDiagnostics({ lastErrorCode: normalized.code });
+      setMicError(normalized.message);
     }
   }, [handleAudioSlice, initSpeechRecognition, isDuplicateTranscript, submitCommand, updateDiagnostics]);
 
@@ -1650,11 +1765,32 @@ export function useGlobalVoiceAgent(
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (typeof document === 'undefined' || !isMountedRef.current) return;
+      if (document.visibilityState === 'hidden') {
+        if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+          try {
+            mediaRecorderRef.current.stop();
+          } catch {}
+        }
+      } else if (document.visibilityState === 'visible' && handsFreeRef.current) {
+        if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+          void audioContextRef.current.resume().catch(() => {});
+        }
+        if (!streamRef.current || !streamRef.current.active) {
+          void initHandsFreeMicRef.current();
+        } else if (!speechRecognitionRef.current && !speechRecDisabledRef.current) {
+          initSpeechRecognitionRef.current();
+        }
+      }
+    };
+
     window.addEventListener('pointerdown', handleUnlock);
     window.addEventListener('click', handleUnlock);
     window.addEventListener('keydown', handleUnlock);
     window.addEventListener('mousemove', handleUnlock, { once: true });
     window.addEventListener('touchstart', handleUnlock, { once: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       effectCancelled = true;
@@ -1671,6 +1807,7 @@ export function useGlobalVoiceAgent(
       window.removeEventListener('keydown', handleUnlock);
       window.removeEventListener('mousemove', handleUnlock);
       window.removeEventListener('touchstart', handleUnlock);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       stopHandsFreeRef.current();
       void audioPlaybackManager.stopAll('hook_unmounted', { notifyBackend: false });
     };

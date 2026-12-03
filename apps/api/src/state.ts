@@ -172,6 +172,7 @@ export class AppState {
       Boolean(process.env.npm_lifecycle_event?.includes('test'));
     if (!isTestEnv) {
       void this.appScanner.scan(false).catch(() => {});
+      void this.voiceSessionManager.refreshCapabilities(false).catch(() => {});
     }
 
     this.commandOrchestrator = new CommandOrchestrator(this);

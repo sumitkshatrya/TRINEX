@@ -402,6 +402,7 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
             <div className="text-slate-500">AUDIOCONTEXT</div>
             <div className={voiceDiagnostics.audioContextState === 'running' ? 'text-emerald-400' : 'text-amber-300'}>
               {voiceDiagnostics.audioContextState}
+              {voiceDiagnostics.sampleRate ? ` (${Math.round(voiceDiagnostics.sampleRate / 1000)}kHz)` : ''}
             </div>
           </div>
           <div className="p-2 rounded-lg bg-surface border border-border/60">
@@ -422,6 +423,7 @@ export const VoiceStudioPanel: React.FC<VoiceStudioPanelProps> = ({
               }
             >
               {voiceDiagnostics.micPermissionState}
+              {voiceDiagnostics.lastErrorCode ? ` (${voiceDiagnostics.lastErrorCode})` : ''}
             </div>
           </div>
           <div className="p-2 rounded-lg bg-surface border border-border/60">

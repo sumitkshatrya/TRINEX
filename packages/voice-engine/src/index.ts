@@ -1,6 +1,12 @@
 import { VoiceProfileId } from '@deskpilot/shared-types';
 
 export * from './greeting.js';
+export * from './core/VoiceStateMachine.js';
+export * from './core/VoiceErrorHandler.js';
+export * from './audio/AudioFormatConverter.js';
+export * from './stt/STTProvider.js';
+export * from './tts/TTSProvider.js';
+export * from './diagnostics/VoiceDiagnostics.js';
 
 export type SupportedLanguage = 'en' | 'hi' | 'hinglish';
 
