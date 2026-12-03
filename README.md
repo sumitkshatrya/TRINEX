@@ -1,110 +1,114 @@
-# TRINEX — Intelligent Voice-First AI Assistant & Automation Platform
+# TRINEX — Voice-First AI Platform & Universal Autonomous Engineering Agent
 
-> **TRINEX is an intelligent AI-powered voice-first personal assistant and automation platform for Windows 11, Web & Cross-Device.**
+> **TRINEX** is a cross-platform, voice-first AI platform and universal software engineering agent built for **Windows 10/11**, **macOS**, **Linux**, and **Browser/Cloud** workflows.
 
-**TRINEX AI** acts as a voice-first AI personal assistant, digital environment navigator, and autonomous execution platform.
+**TRINEX** turns natural-language goals in **English**, **Hindi**, and **Hinglish** into verified, outcome-driven execution—combining hands-free desktop automation, multilingual speech interaction, multi-tenant cloud-to-local orchestration, and language-agnostic software engineering on any user-authorized codebase.
 
-Instead of answering user questions with passive chat messages, TRINEX:
-1. **Automatically detects your local timezone** and greets you contextually (morning, afternoon, evening, night) once per session.
-2. **Understands natural-language goals** in Hindi, Hinglish, and English via continuous hands-free voice or text.
-3. **Discovers your digital environment** dynamically (Windows applications, processes, files, projects, repositories, services).
-4. **Prepares dependency-aware execution plans** with verifiable outcomes.
-5. **Enforces risk-based permissions** and interactive confirmation for sensitive operations.
-6. **Executes authorized tools safely** and **verifies actual real-world outcomes**.
-7. **Produces immutable Proof-of-Work evidence** and converts successful workflows into reusable skills.
-
-*(Note: Internal workspace packages remain scoped under `@deskpilot/*` and local persistence uses `data/deskpilot-store.json` for seamless backward compatibility with existing installations.)*
+Instead of stopping at passive chat responses, TRINEX:
+1. **Detects your local timezone** and delivers contextual session greetings automatically.
+2. **Understands multilingual voice and text commands** (English, Hindi, Hinglish) with adaptive Voice Activity Detection (VAD) and resilient multi-provider STT/TTS fallbacks.
+3. **Discovers authorized workspaces, projects, applications, and installed IDEs** dynamically without hardcoded project paths.
+4. **Plans dependency-aware missions** with transparent risk levels and verifiable outcomes.
+5. **Inspects polyglot codebases & generates grounded engineering prompts** backed by exact file paths and evidence.
+6. **Enforces explicit human approval & Git checkpoints** before applying incremental edits or running build/test verification.
+7. **Maintains immutable Proof-of-Work audit logs** with automated secret redaction and strict tenant isolation.
 
 ---
 
-## 🌟 Key Differentiators
+## Key Capabilities
 
-- **Digital Context Graph:** Permission-aware, structured model of installed applications, running processes, Git workspaces, and services.
-- **Goal-to-Outcome Engine:** Turns goals into multi-step missions with dependencies, pause/resume, retry policies, and emergency cancellation.
-- **Skill Forge:** Dynamic workflow creator from plain language with risk assessment, sandboxed test execution, and versioning.
-- **Verifiable Proof of Work:** Transparent action logs, tool invocations, and window handle detection with automated secret redaction.
-- **Emergency STOP:** Instant hardware-level software circuit-breaker that immediately intercepts and aborts all agent actions.
-- **Signature AI Orb:** 11 distinct real visual system states (Idle, Listening, Transcribing, Understanding, Planning, Awaiting Approval, Executing, Verifying, Completed, Failed, Offline).
+- **Voice-First Multimodal Control:** Continuous hands-free microphone capture across desktop and mobile browsers, echo-safe playback lifecycle, Female and TRINEX voice profiles, and a 11-state interactive **AI Orb** (`Idle`, `Listening`, `Transcribing`, `Understanding`, `Planning`, `Awaiting Approval`, `Executing`, `Verifying`, `Completed`, `Failed`, `Offline`).
+- **Universal Project & Stack Discovery:** Scans strictly user-authorized directories (including secondary and mounted drives), disambiguates identically named projects, and detects Frontend (`React`, `Next.js`, `Vue`, `Angular`, `Svelte`, `HTML/CSS/JS`), Backend (`Node.js`, `Express`, `NestJS`, `Python`, `Django`, `Flask`, `FastAPI`, `Java`, `Spring Boot`, `PHP`, `Laravel`, `Go`, `Rust`, `.NET`), Mobile (`Flutter`, `React Native`, `Android`, `iOS`), and Infrastructure/AI (`Docker`, `Kubernetes`, `AI/ML`, `Data Engineering`, `CLI`).
+- **Universal IDE Integration:** Detects installed editors across platforms (`Visual Studio Code`, `Cursor`, `Visual Studio`, `IntelliJ IDEA`, `PyCharm`, `WebStorm`, `Android Studio`, and custom editors) and launches projects into your requested IDE safely.
+- **Language-Aware Analysis & Grounded Fixing Prompts:** Inspects project architecture, API endpoints, authentication/authorization, database integrations, middleware, validation, error handling, tests, and static security issues, saving structured prompts under `.trinex/prompts/`.
+- **Approval-Gated Autonomous Execution:** Creates non-destructive Git checkpoints preserving unrelated local changes, requires secondary confirmation for deletions, dependency manifests, migrations, or deployment configs, validates modified files, and runs allowlisted test/build/lint commands.
+- **Multi-Tenant Cloud-to-Local Relay:** Isolates user accounts, workspaces, project registries, analysis reports, and authenticated local WebSocket device agents per user.
+- **Skill Forge & Emergency STOP:** Converts verified workflows into reusable versioned skills and provides an instant **Emergency STOP** circuit-breaker that halts active execution immediately.
 
 ---
 
-## 🏗️ Architecture & Monorepo Structure
+## Architecture & Monorepo Structure
 
-```
-deskpilot-ai/
+```text
+TRINEX/
 │
 ├── apps/
-│   ├── api/          # Express + WebSockets + Zod API backend & Intent Orchestrator
-│   ├── web/          # React + Vite + Tailwind CSS + Lucide frontend dashboard
-│   └── desktop/      # Electron desktop shell with secure IPC context isolation
+│   ├── api/                 # Express + WebSocket backend, tenant/device relay, planner & voice API
+│   ├── web/                 # React + Vite + Tailwind CSS Command Center & Digital World Explorer
+│   └── desktop/             # Electron desktop shell with isolated preload IPC & local backend supervision
 │
 ├── agents/
-│   ├── windows-agent/   # Windows UI Automation, application scanner, process manager, launcher
-│   └── developer-agent/ # Safe project inspection, extension verification, secret tools
+│   ├── windows-agent/       # Cross-platform app discovery, safe launcher & process controls
+│   ├── developer-agent/     # Universal project/tech/IDE discovery, analyzer, prompt generator & safe executor
+│   ├── browser-agent/       # URL validation & controlled browser automation tools
+│   ├── architect-agent/     # System evolution & code inspection helpers
+│   └── researcher-agent/    # Structured documentation & web research helpers
 │
 ├── packages/
-│   ├── shared-types/      # Zod schemas & TypeScript types for missions, tools, permissions
-│   ├── permission-engine/ # Risk evaluator (LOW/MED/HIGH/CRITICAL) & emergency circuit-breaker
-│   ├── tool-registry/     # Typed tool catalog, parameter validator & timeout runner
-│   ├── secret-manager/    # Crypto entropy generator (crypto.randomBytes), atomic .env writes, redaction
-│   ├── context-graph/     # Digital Context Graph nodes, edges, search & staleness tracking
-│   ├── mission-engine/    # Goal-to-Outcome planner, step pipeline, dependency resolver
-│   └── voice-engine/      # Multilingual speech engine (Hindi, Hinglish, English)
+│   ├── shared-types/        # Zod schemas & TypeScript contracts for missions, engineering & permissions
+│   ├── permission-engine/   # Risk evaluator (LOW / MEDIUM / HIGH / CRITICAL) & Emergency STOP
+│   ├── tool-registry/       # Schema-validated tool catalog & bounded timeout runner
+│   ├── secret-manager/      # Cryptographic secret generator, atomic .env updates & log redaction
+│   ├── context-graph/       # Digital Context Graph model for apps, workspaces, processes & services
+│   ├── mission-engine/      # Goal-to-Outcome planner, step state machine & dependency resolver
+│   └── voice-engine/        # English, Hindi & Hinglish intent normalization and voice command parser
 │
 ├── tests/
-│   ├── unit/         # Unit test suites for permissions, secrets, context, planner
-│   └── acceptance/   # Mandatory acceptance tests (AT-01 to AT-20)
+│   ├── unit/                # Unit & integration test suites (security, voice, planner, universal engineering)
+│   └── acceptance/          # End-to-end acceptance scenarios (AT-01 to AT-20)
 │
-└── docs/             # Complete system architecture, security, API & testing specifications
+└── docs/                    # Architecture, API, security, setup, performance & audit specifications
 ```
 
 ---
 
-## 🚀 Getting Started
+## Getting Started
 
 ### Prerequisites
-- **Node.js:** v20+ (tested on Node.js v24.15.0)
-- **npm:** v10+ (tested on npm 11.12.1)
-- **OS:** Windows 10/11 (64-bit)
-- **Visual Studio Code:** (Optional, auto-discovered for developer workflows)
+- **Node.js:** v20+
+- **npm:** v10+
+- **Supported Platforms:** Windows 10/11, macOS, Linux, or modern Chromium/Safari browsers for cloud dashboard access
 
 ### Installation
 ```bash
-# Clone the repository
-git clone https://github.com/skumar/deskpilot-ai.git
-cd deskpilot-ai
+# Clone the TRINEX repository
+git clone https://github.com/sumitkshatrya/TRINEX.git
+cd TRINEX
 
-# Install all workspace dependencies
+# Install workspace dependencies
 npm install
 
-# Build all packages
+# Build all packages, agents, backend API, desktop shell, and web frontend
 npm run build
 ```
 
 ### Running Locally
 ```bash
-# 1. Start the Backend API (Port 4000)
+# 1. Start the Backend API (http://localhost:4000)
 npm run start:api
 
-# 2. Start the Web Dashboard (Port 5173)
+# 2. Start the Web Dashboard (http://localhost:5173)
 npm run start:web
 
-# 3. (Optional) Launch the Electron Desktop Shell
+# 3. Launch the Electron Desktop App
 npm run start:desktop
 ```
 
 ---
 
-## 🧪 Automated Testing
+## Verification & Testing
 ```bash
-# Run unit & acceptance test suites
-npm --workspace=@deskpilot/tests run test:native
+# Typecheck test suite
+npm run lint
+
+# Run all unit and acceptance test suites
+npm test
 ```
 
 ---
 
-## 🛡️ Security Guarantees
-- **Least Privilege:** Applications never run with unnecessary Administrator privileges.
-- **Zero Raw Secrets in LLM Context:** Cryptographic secrets are generated locally and written atomically; logs and outputs are scrubbed by an automated redaction filter.
-- **No Blind Shells:** Arbitrary shell execution is forbidden; all operations execute through typed schemas in the Tool Registry.
-- **Path Traversal & Injection Defense:** Executable paths are strictly sanitized against shell meta-characters.
+## Security & Privacy Guarantees
+- **Tenant & Workspace Isolation:** Users only access their own accounts, registered local devices, authorized workspace directories, analysis reports, and fixing prompts. Bare filesystem roots (`/`, `C:\`) are blocked from scanning.
+- **No Unsolicited Source Upload:** Local repository inspection and prompt generation run locally; cloud operations remain scoped to explicit user requests.
+- **Zero Raw Secrets in Logs:** Secrets are generated locally with high-entropy randomness, written atomically, and stripped from logs and error messages via automated redaction.
+- **Approval Gates & Safe Execution:** Arbitrary shell execution is disallowed; tools validate parameters with Zod schemas, reject shell meta-characters and path-traversal escapes, and require human confirmation for high-risk or destructive changes.

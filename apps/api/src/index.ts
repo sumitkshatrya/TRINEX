@@ -20,6 +20,7 @@ import { createVoiceRouter } from './routes/voice.js';
 import { createSkillsRouter } from './routes/skills.js';
 import { createAdvisorRouter } from './routes/advisor.js';
 import { createCommandsRouter } from './routes/commands.js';
+import { createProjectsRouter } from './routes/projects.js';
 import { requestTelemetryMiddleware } from './middleware/request-telemetry.js';
 import { securityHeadersMiddleware } from './middleware/security-headers.js';
 import { createRateLimiter } from './middleware/rate-limiter.js';
@@ -104,6 +105,7 @@ apiV1.use(createAuditRouter(globalState));
 apiV1.use(createVoiceRouter(globalState));
 apiV1.use(createSkillsRouter(globalState));
 apiV1.use(createAdvisorRouter(globalState));
+apiV1.use(createProjectsRouter(globalState));
 
 app.use('/api/v1', apiV1);
 

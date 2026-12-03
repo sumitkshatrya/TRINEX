@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { IncomingMessage } from 'node:http';
 import { Request, Response, NextFunction } from 'express';
+import { verifySignedToken } from '../services/tenant-manager.js';
 
 export type AuthRole = 'admin' | 'operator' | 'viewer';
 
@@ -8,7 +9,8 @@ export interface AuthContext {
   authenticated: boolean;
   userId: string;
   role: AuthRole;
-  method: 'bearer_token' | 'api_key' | 'local_dev_bypass';
+  deviceId?: string;
+  method: 'bearer_token' | 'api_key' | 'user_session' | 'device_token' | 'local_dev_bypass';
 }
 
 declare global {
@@ -119,6 +121,20 @@ export function resolveAuthContext(req: Pick<Request, 'headers' | 'query'> | Inc
           userId: 'viewer',
           role: 'viewer',
           method: 'bearer_token'
+        }
+      };
+    }
+
+    const signedClaims = verifySignedToken(provided);
+    if (signedClaims) {
+      return {
+        valid: true,
+        context: {
+          authenticated: true,
+          userId: signedClaims.userId,
+          role: signedClaims.role,
+          deviceId: signedClaims.deviceId,
+          method: signedClaims.kind === 'device' ? 'device_token' : 'user_session'
         }
       };
     }

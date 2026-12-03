@@ -227,11 +227,18 @@ export class CommandOrchestrator {
       };
     }
 
-    // Project inspection
+    // Project inspection & universal engineering workflows
     if (
       lower.includes('inspect') ||
       lower.includes('market') ||
       lower.includes('audit') ||
+      lower.includes('fixing prompt') ||
+      lower.includes('architecture') ||
+      lower.includes('find all bugs') ||
+      lower.includes('check the security') ||
+      lower.includes('final report') ||
+      lower.includes('run all tests') ||
+      lower.includes('run tests') ||
       (lower.includes('read') && lower.includes('project'))
     ) {
       return {
@@ -876,7 +883,7 @@ export class CommandOrchestrator {
       }
 
       // 4E. Mission-Backed Intents (Desktop App Launch, File Ops, Project Inspection, Coding Ops, System Diagnostics, Mission Execution)
-      const draft = await this.planner.plan(rawInput);
+      const draft = await this.planner.plan(rawInput, userId);
       const mission = this.state.missionEngine.createMission(
         rawInput,
         draft.interpretedIntent,

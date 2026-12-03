@@ -20,7 +20,12 @@ export const PermissionScopeSchema = z.enum([
   'skills:create',
   'skills:execute',
   'memory:read',
-  'memory:write'
+  'memory:write',
+  'projects:discover',
+  'projects:open',
+  'projects:analyze',
+  'projects:write',
+  'devices:relay'
 ]);
 export type PermissionScope = z.infer<typeof PermissionScopeSchema>;
 

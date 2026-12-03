@@ -17,10 +17,14 @@ import { AuditLogEntry, MemoryEntry, SkillDefinition } from '@deskpilot/shared-t
 import { PersistenceManager } from './persistence.js';
 import { BackendVoiceSessionManager } from './services/voice-session-manager.js';
 import { CommandOrchestrator } from './services/command-orchestrator.js';
+import { TenantManager } from './services/tenant-manager.js';
+import { DeviceRelayManager } from './services/device-relay.js';
 
 export class AppState {
   public persistence: PersistenceManager;
   public voiceSessionManager: BackendVoiceSessionManager;
+  public tenantManager: TenantManager;
+  public deviceRelayManager: DeviceRelayManager;
   public commandOrchestrator!: CommandOrchestrator;
   public toolRegistry: ToolRegistry;
   public permissionEngine: PermissionEngine;
@@ -38,6 +42,8 @@ export class AppState {
   constructor() {
     this.persistence = new PersistenceManager();
     this.voiceSessionManager = new BackendVoiceSessionManager(this.persistence);
+    this.tenantManager = new TenantManager(this.persistence);
+    this.deviceRelayManager = new DeviceRelayManager();
     const stored = this.persistence.getData();
 
     this.toolRegistry = new ToolRegistry();
@@ -74,8 +80,17 @@ export class AppState {
       this.launcher
     );
 
-    // Register Tools from Developer Agent
-    registerDeveloperAgentTools(this.toolRegistry, this.secretManager);
+    // Register Tools from Developer Agent with tenant-isolated Workspace & Project state
+    registerDeveloperAgentTools(this.toolRegistry, this.secretManager, {
+      getWorkspaceRoots: (userId) => this.tenantManager.listWorkspaces(userId),
+      getProjects: (userId) => this.tenantManager.listProjects(userId),
+      saveDiscoveredProjects: (userId, projects) =>
+        this.tenantManager.replaceUserProjects(userId, projects),
+      markProjectOpened: (userId, projectId, ideId) =>
+        this.tenantManager.markProjectOpened(userId, projectId, ideId),
+      saveReport: (report) => this.tenantManager.saveReport(report),
+      savePrompt: (prompt) => this.tenantManager.savePrompt(prompt)
+    });
 
     // Register Tools from Browser Agent (Web Automation, Job Search & Auto-Apply)
     registerBrowserAgentTools(this.toolRegistry);

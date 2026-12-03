@@ -1,6 +1,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Mission, MemoryEntry, AuditLogEntry, SkillDefinition, VoiceConfig } from '@deskpilot/shared-types';
+import {
+  AuditLogEntry,
+  GeneratedFixingPrompt,
+  MemoryEntry,
+  Mission,
+  ProjectAnalysisReport,
+  ProjectRecord,
+  RegisteredDevice,
+  SkillDefinition,
+  UserAccount,
+  VoiceConfig,
+  WorkspaceRoot
+} from '@deskpilot/shared-types';
 
 export interface StorageData {
   missions: Mission[];
@@ -10,6 +22,12 @@ export interface StorageData {
   preAuthorizedScopes: string[];
   installedMarketplaceSkillIds: string[];
   voicePreferences?: Record<string, VoiceConfig>;
+  users?: UserAccount[];
+  workspaceRoots?: WorkspaceRoot[];
+  registeredDevices?: RegisteredDevice[];
+  projects?: ProjectRecord[];
+  analysisReports?: ProjectAnalysisReport[];
+  fixingPrompts?: GeneratedFixingPrompt[];
 }
 
 const DEFAULT_SKILLS: SkillDefinition[] = [
@@ -188,7 +206,13 @@ export class PersistenceManager {
           voicePreferences:
             parsed.voicePreferences && typeof parsed.voicePreferences === 'object'
               ? parsed.voicePreferences
-              : {}
+              : {},
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          workspaceRoots: Array.isArray(parsed.workspaceRoots) ? parsed.workspaceRoots : [],
+          registeredDevices: Array.isArray(parsed.registeredDevices) ? parsed.registeredDevices : [],
+          projects: Array.isArray(parsed.projects) ? parsed.projects : [],
+          analysisReports: Array.isArray(parsed.analysisReports) ? parsed.analysisReports : [],
+          fixingPrompts: Array.isArray(parsed.fixingPrompts) ? parsed.fixingPrompts : []
         };
       } catch (err: any) {
         console.warn('[PersistenceManager] Corrupted store found, initializing defaults:', err.message);
@@ -202,7 +226,13 @@ export class PersistenceManager {
       skills: DEFAULT_SKILLS,
       preAuthorizedScopes: ['apps:discover', 'apps:launch', 'system:diagnostics', 'files:read'],
       installedMarketplaceSkillIds: ['market_git_auditor'],
-      voicePreferences: {}
+      voicePreferences: {},
+      users: [],
+      workspaceRoots: [],
+      registeredDevices: [],
+      projects: [],
+      analysisReports: [],
+      fixingPrompts: []
     };
 
     this.currentData = initialData;
@@ -347,6 +377,36 @@ export class PersistenceManager {
     }
     const prefs = this.getVoicePreferences();
     prefs[userId] = config;
+    this.scheduleSave();
+  }
+
+  public saveUsers(users: UserAccount[]): void {
+    this.currentData.users = users;
+    this.scheduleSave();
+  }
+
+  public saveWorkspaceRoots(roots: WorkspaceRoot[]): void {
+    this.currentData.workspaceRoots = roots;
+    this.scheduleSave();
+  }
+
+  public saveRegisteredDevices(devices: RegisteredDevice[]): void {
+    this.currentData.registeredDevices = devices;
+    this.scheduleSave();
+  }
+
+  public saveProjects(projects: ProjectRecord[]): void {
+    this.currentData.projects = projects;
+    this.scheduleSave();
+  }
+
+  public saveAnalysisReports(reports: ProjectAnalysisReport[]): void {
+    this.currentData.analysisReports = reports.slice(0, 200);
+    this.scheduleSave();
+  }
+
+  public saveFixingPrompts(prompts: GeneratedFixingPrompt[]): void {
+    this.currentData.fixingPrompts = prompts.slice(0, 200);
     this.scheduleSave();
   }
 }

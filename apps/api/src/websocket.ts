@@ -85,13 +85,32 @@ export class WebSocketManager {
       }
     });
 
-    this.wss.on('connection', (ws: WebSocket & { isAlive?: boolean; userId?: string }, req) => {
+    this.wss.on('connection', (ws: WebSocket & { isAlive?: boolean; userId?: string; deviceId?: string }, req) => {
       ws.isAlive = true;
-      ws.userId = (req as any).__wsAuth?.userId || 'default';
+      const authCtx = (req as any).__wsAuth;
+      ws.userId = authCtx?.userId || 'default';
+      ws.deviceId = authCtx?.deviceId;
       this.clients.add(ws);
+
+      if (ws.deviceId) {
+        this.state.deviceRelayManager.registerConnection(ws.userId!, ws.deviceId, ws);
+        this.state.tenantManager.heartbeatDevice(ws.userId!, ws.deviceId);
+        this.broadcast(WsEventNames.DEVICE_CONNECTED, {
+          userId: ws.userId,
+          deviceId: ws.deviceId
+        });
+      }
 
       ws.on('pong', () => {
         ws.isAlive = true;
+      });
+
+      ws.on('message', (raw) => {
+        if (!ws.deviceId) return;
+        try {
+          const parsed = JSON.parse(String(raw));
+          this.state.deviceRelayManager.handleDeviceResponse(ws.userId!, parsed);
+        } catch {}
       });
 
       // Send initial welcome & status
@@ -103,11 +122,13 @@ export class WebSocketManager {
 
       ws.on('close', () => {
         this.clients.delete(ws);
+        this.state.deviceRelayManager.unregisterConnection(ws);
       });
 
       ws.on('error', (err) => {
         console.error('WebSocket client error:', err.message);
         this.clients.delete(ws);
+        this.state.deviceRelayManager.unregisterConnection(ws);
       });
     });
 

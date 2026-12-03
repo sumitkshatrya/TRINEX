@@ -119,7 +119,7 @@ export class MissionPlanner {
     'google': 'https://www.google.com'
   };
 
-  public async plan(prompt: string): Promise<PlannedMissionDraft> {
+  public async plan(prompt: string, userId = 'default'): Promise<PlannedMissionDraft> {
     let raw = prompt.trim();
     // Strip wake word including common STT phonetic mishearings ("hair trimex", "hey trimex", etc.)
     raw =
@@ -132,7 +132,7 @@ export class MissionPlanner {
     const language = LanguageDetector.detect(raw);
 
     // 1. Semantic-First Instant Planning (< 1ms) for known commands, apps, websites & compound actions
-    const { draft: deterministicDraft, isFallback } = this.planDeterministic(raw);
+    const { draft: deterministicDraft, isFallback } = this.planDeterministic(raw, userId);
     if (!isFallback) {
       return deterministicDraft;
     }
@@ -283,7 +283,171 @@ export class MissionPlanner {
     };
   }
 
-  private planDeterministic(raw: string): { draft: PlannedMissionDraft; isFallback: boolean } {
+  private extractUniversalProjectQuery(raw: string, userId: string): string {
+    const userProjects = this.state.tenantManager?.listProjects(userId) || [];
+    const lower = raw.toLowerCase();
+
+    // 1. Check exact/partial match against user's registered project names
+    const sorted = [...userProjects].sort((a, b) => b.name.length - a.name.length);
+    for (const proj of sorted) {
+      if (proj.name && lower.includes(proj.name.toLowerCase())) {
+        return proj.name;
+      }
+    }
+
+    // 2. Extract explicit path if provided
+    const winPath = extractExplicitWindowsPath(raw);
+    if (winPath) return winPath;
+
+    // 3. Extract phrase after "my" / "for" / "in"
+    const m = raw.match(/(?:inspect|analyze|open|for|my)\s+(?:the\s+)?([a-zA-Z0-9._-]+)(?:\s+project|\s+app|\s+repo)?/i);
+    if (m?.[1] && !/^(project|app|application|python|java|node|react|code|bugs|security|architecture|report|prompt|tests?)$/i.test(m[1])) {
+      return m[1].trim();
+    }
+
+    return userProjects[0]?.name || '';
+  }
+
+  private planUniversalEngineering(raw: string, userId: string): PlannedMissionDraft | null {
+    const lower = raw.toLowerCase();
+    const userProjects = this.state.tenantManager?.listProjects(userId) || [];
+
+    // 1. Generate Fixing Prompt
+    if (
+      /\b(generate|create|banao|bana do|write)\s+(a\s+)?(fixing|fix|engineering|repair)\s+prompt\b/i.test(lower) ||
+      /\bfixing\s+prompt\s+(banao|generate|create)\b/i.test(lower)
+    ) {
+      const projectQuery = this.extractUniversalProjectQuery(raw, userId);
+      return {
+        interpretedIntent: `Generate project-specific fixing prompt${projectQuery ? ` for "${projectQuery}"` : ''}`,
+        expectedOutcome: 'Evidence-backed fixing prompt generated from inspected source code and saved safely',
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_generate_prompt',
+            title: 'Generate Fixing Prompt',
+            description: 'Analyze project source code and produce an actionable fixing prompt',
+            toolId: 'developer.generate_fixing_prompt',
+            parameters: { projectQuery, goalHint: raw, saveToProject: true },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // 2. Execute Approved Fixing Prompt (HIGH risk, always requires explicit confirmation)
+    if (
+      /\b(execute|apply|run)\s+(the\s+)?approved\s+(fixing\s+)?prompt\b/i.test(lower) ||
+      /\bapproved\s+(fixing\s+)?prompt\s+(execute|run|apply)\b/i.test(lower)
+    ) {
+      const projectQuery = this.extractUniversalProjectQuery(raw, userId) || 'current';
+      return {
+        interpretedIntent: `Execute approved fixing prompt on "${projectQuery}"`,
+        expectedOutcome: 'Git checkpoint created, approved edits applied incrementally, and build/tests verified',
+        overallRiskLevel: 'HIGH',
+        steps: [
+          {
+            id: 'step_execute_approved_prompt',
+            title: `Execute Approved Changes (${projectQuery})`,
+            description: 'Create Git checkpoint, apply approved modifications, and run project tests',
+            toolId: 'developer.execute_approved_prompt',
+            parameters: { projectQuery, edits: [] },
+            riskLevel: 'HIGH',
+            requiresConfirmation: true,
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // 3. Run All Tests
+    if (
+      /\b(run\s+all\s+tests|run\s+tests|run\s+test\s+suite|tests\s+(run|chalao)|saare\s+tests)\b/i.test(lower)
+    ) {
+      const projectQuery = this.extractUniversalProjectQuery(raw, userId);
+      return {
+        interpretedIntent: `Run automated test suite${projectQuery ? ` for "${projectQuery}"` : ''}`,
+        expectedOutcome: 'Allowlisted project test runner executes and reports pass/fail verification',
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_run_tests',
+            title: 'Run Project Tests',
+            description: 'Execute native project test suite safely',
+            toolId: 'developer.run_project_tests',
+            parameters: { projectQuery },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // 4. Language-aware Analysis: Find Bugs / Explain Architecture / Check Security / Final Report / Inspect Named Project
+    const hasUniversalAnalysisIntent =
+      /\b(find\s+(all\s+)?bugs|explain\s+(the\s+)?architecture|check\s+(the\s+)?security|show\s+(me\s+)?(the\s+)?final\s+report|architecture\s+batao|bugs\s+dhundo|security\s+check\s+karo)\b/i.test(
+        lower
+      ) ||
+      (/\b(inspect|analyze)\b/i.test(lower) &&
+        userProjects.some((p) => p.name && lower.includes(p.name.toLowerCase())));
+
+    if (hasUniversalAnalysisIntent) {
+      const projectQuery = this.extractUniversalProjectQuery(raw, userId);
+      return {
+        interpretedIntent: `Perform universal code, architecture & security analysis${projectQuery ? ` on "${projectQuery}"` : ''}`,
+        expectedOutcome: 'Structured findings (bugs, security risks, warnings, recommendations) generated with file paths',
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_analyze_project',
+            title: 'Analyze Project Codebase',
+            description: 'Inspect source code, dependencies, architecture, endpoints, and security',
+            toolId: 'developer.analyze_project',
+            parameters: { projectQuery },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    // 5. Open Project in Specific IDE (PyCharm, IntelliJ, WebStorm, Android Studio, Cursor, Visual Studio, or named user project)
+    const ideMatch = raw.match(/\b(pycharm|intellij(?:\s+idea)?|webstorm|android\s+studio|cursor|visual\s+studio(?:\s+code)?|vs\s*code|vscode)\b/i);
+    const hasOpenVerb = /\b(open|launch|kholo|khol|chalao)\b/i.test(lower);
+    const matchedRegisteredProj = userProjects.find(
+      (p) => p.name && lower.includes(p.name.toLowerCase())
+    );
+
+    if (
+      hasOpenVerb &&
+      ((ideMatch && !/vs\s*code|vscode|visual\s+studio\s+code/i.test(ideMatch[1]!) && (lower.includes('project') || lower.includes('app') || matchedRegisteredProj)) ||
+        Boolean(matchedRegisteredProj))
+    ) {
+      const projectQuery = matchedRegisteredProj?.name || this.extractUniversalProjectQuery(raw, userId);
+      const ideQuery = ideMatch?.[1];
+      return {
+        interpretedIntent: `Open project "${projectQuery}"${ideQuery ? ` in ${ideQuery}` : ' in IDE'}`,
+        expectedOutcome: `Project "${projectQuery}" launches in ${ideQuery || 'installed IDE'}`,
+        overallRiskLevel: 'LOW',
+        steps: [
+          {
+            id: 'step_open_project_ide',
+            title: `Open ${projectQuery || 'Project'} in ${ideQuery || 'IDE'}`,
+            description: 'Resolve user project and launch installed IDE',
+            toolId: 'developer.open_project_in_ide',
+            parameters: { projectQuery, ideQuery },
+            riskLevel: 'LOW',
+            dependencies: []
+          }
+        ]
+      };
+    }
+
+    return null;
+  }
+
+  private planDeterministic(raw: string, userId = 'default'): { draft: PlannedMissionDraft; isFallback: boolean } {
     const normalized = LanguageDetector.normalizeIntent(raw);
     const lower = raw.toLowerCase();
 
@@ -427,7 +591,13 @@ export class MissionPlanner {
       });
     }
 
-    // Case A.03: Compound Multi-Target Launch (e.g. "open notepad and chrome", "open youtube and github", "vscode aur chrome kholo")
+    // Case A.03: Universal Global Software Engineering Commands (Projects, IDEs, Bugs, Security, Prompts, Tests)
+    const universalEngPlan = this.planUniversalEngineering(raw, userId);
+    if (universalEngPlan) {
+      return wrap(universalEngPlan);
+    }
+
+    // Case A.04: Compound Multi-Target Launch (e.g. "open notepad and chrome", "open youtube and github", "vscode aur chrome kholo")
     const compoundPlan = this.planCompoundLaunch(raw);
     if (compoundPlan) {
       return wrap(compoundPlan);

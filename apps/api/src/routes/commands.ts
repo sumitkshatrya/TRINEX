@@ -45,6 +45,9 @@ export function createCommandsRouter(state: AppState): Router {
       try {
         const result = await state.commandOrchestrator.execute({
           ...req.body,
+          userId: req.auth?.authenticated
+            ? req.auth.userId
+            : req.body.userId || req.auth?.userId || 'default',
           callerRole: req.auth?.role || 'operator'
         });
         const statusCode =
