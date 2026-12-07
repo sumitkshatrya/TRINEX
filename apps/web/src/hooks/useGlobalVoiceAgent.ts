@@ -22,6 +22,7 @@ import {
   detectSpeechRecognitionClass,
   evaluateAdaptiveVadFrame,
   getMediaStreamWithFallback,
+  isMobileOrExclusiveMicEnvironment,
   listAudioInputDevices,
   normalizeAudioCaptureError,
   queryMicrophonePermission,
@@ -185,6 +186,8 @@ export function useGlobalVoiceAgent(
   const pendingOnboardingOnGestureRef = useRef<boolean>(false);
   const pendingGreetingOnGestureRef = useRef<string | null>(null);
   const restartVoiceSessionRef = useRef<(() => Promise<void>) | null>(null);
+  const hasUserGestureRef = useRef<boolean>(false);
+  const pttSubmittedRef = useRef<boolean>(false);
 
   const updateDiagnostics = useCallback((patch: Partial<VoiceDiagnosticsState>) => {
     if (!isMountedRef.current) return;
@@ -832,6 +835,33 @@ export function useGlobalVoiceAgent(
     animFrameRef.current = requestAnimationFrame(tick);
   }, [handleAudioSlice, updateDiagnostics]);
 
+  const releaseMediaStreamForExclusiveSpeech = useCallback(() => {
+    if (animFrameRef.current) {
+      cancelAnimationFrame(animFrameRef.current);
+      animFrameRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
+      try {
+        mediaRecorderRef.current.ondataavailable = null;
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      } catch {}
+    }
+    mediaRecorderRef.current = null;
+    isRecordingSliceRef.current = false;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (audioContextRef.current) {
+      try {
+        void audioContextRef.current.close();
+      } catch {}
+      audioContextRef.current = null;
+    }
+    analyserRef.current = null;
+  }, []);
+
   const initSpeechRecognition = useCallback(() => {
     if (speechRecDisabledRef.current) {
       updateDiagnostics({ speechRecognitionSupported: false });
@@ -841,9 +871,16 @@ export function useGlobalVoiceAgent(
     updateDiagnostics({ speechRecognitionSupported: Boolean(SpeechRecognitionClass) });
     if (!SpeechRecognitionClass) return;
 
+    const mobileExclusive = isMobileOrExclusiveMicEnvironment();
+    if (mobileExclusive) {
+      // Mobile browsers cannot share hardware mic between getUserMedia/MediaRecorder and SpeechRecognition
+      releaseMediaStreamForExclusiveSpeech();
+    }
+
     try {
       if (speechRecognitionRef.current) {
         try {
+          speechRecognitionRef.current.onstart = null;
           speechRecognitionRef.current.onresult = null;
           speechRecognitionRef.current.onerror = null;
           speechRecognitionRef.current.onend = null;
@@ -853,9 +890,16 @@ export function useGlobalVoiceAgent(
       }
 
       const recognition = new SpeechRecognitionClass();
-      recognition.continuous = true;
+      recognition.continuous = !mobileExclusive;
       recognition.interimResults = true;
       recognition.lang = audioPlaybackManager.getSnapshot().config.language || 'en-IN';
+
+      recognition.onstart = () => {
+        if (mobileExclusive && isMountedRef.current && handsFreeRef.current) {
+          setIsListening(true);
+          audioPlaybackManager.setListeningState(true);
+        }
+      };
 
       const dispatchRecognizedSpeech = (spokenRaw: string) => {
         pendingInterimRef.current = '';
@@ -992,6 +1036,13 @@ export function useGlobalVoiceAgent(
 
       recognition.onerror = (e: any) => {
         if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+          if (mobileExclusive && !hasUserGestureRef.current) {
+            speechRecognitionRef.current = null;
+            setIsListening(false);
+            audioPlaybackManager.setListeningState(false);
+            setVoiceFeedbackText('Tap the Orb, Mic, or PTT button to enable voice commands.');
+            return;
+          }
           const msg =
             'Microphone / Speech Recognition permission denied. Allow microphone access in browser settings and click Restart Voice.';
           setMicError(msg);
@@ -999,6 +1050,8 @@ export function useGlobalVoiceAgent(
           audioPlaybackManager.setErrorState(msg);
           setVoiceFeedbackText(msg);
           speechRecognitionRef.current = null;
+          setIsListening(false);
+          audioPlaybackManager.setListeningState(false);
           return;
         }
         if (e.error === 'language-not-supported' && recognition.lang !== 'en-US') {
@@ -1026,8 +1079,13 @@ export function useGlobalVoiceAgent(
             if (speechRecognitionRef.current === recognition) {
               speechRecognitionRef.current = null;
             }
+            setIsListening(false);
+            audioPlaybackManager.setListeningState(false);
             updateDiagnostics({ speechRecognitionSupported: false });
             setVoiceFeedbackText('Browser Speech API unavailable — using mic VAD / Push-to-Talk fallback.');
+            if (mobileExclusive && hasUserGestureRef.current && handsFreeRef.current) {
+              void initHandsFreeMicRef.current();
+            }
             return;
           }
         }
@@ -1054,6 +1112,10 @@ export function useGlobalVoiceAgent(
       };
 
       recognition.onend = () => {
+        if (mobileExclusive && !isRecordingSliceRef.current && !pushToTalkRef.current) {
+          setIsListening(false);
+          audioPlaybackManager.setListeningState(false);
+        }
         if (interimCommitTimerRef.current) {
           clearTimeout(interimCommitTimerRef.current);
           interimCommitTimerRef.current = null;
@@ -1063,13 +1125,14 @@ export function useGlobalVoiceAgent(
           pendingInterimRef.current = '';
           dispatchRecognizedSpeech(pending);
         }
-        if (handsFreeRef.current && isMountedRef.current && !speechRecDisabledRef.current) {
+        if (handsFreeRef.current && isMountedRef.current && !speechRecDisabledRef.current && !pushToTalkRef.current) {
           setTimeout(() => {
             if (
               handsFreeRef.current &&
               isMountedRef.current &&
               speechRecognitionRef.current === recognition &&
-              !speechRecDisabledRef.current
+              !speechRecDisabledRef.current &&
+              !pushToTalkRef.current
             ) {
               try {
                 recognition.start();
@@ -1080,7 +1143,7 @@ export function useGlobalVoiceAgent(
                 } catch {}
               }
             }
-          }, 300);
+          }, mobileExclusive ? 450 : 300);
         }
       };
 
@@ -1089,11 +1152,12 @@ export function useGlobalVoiceAgent(
     } catch (err: any) {
       console.warn('[WebSpeech] Speech recognition notice:', err.message);
     }
-  }, [submitCommand, updateDiagnostics]);
+  }, [releaseMediaStreamForExclusiveSpeech, submitCommand, updateDiagnostics]);
 
   const initHandsFreeMic = useCallback(
     async (overrideDeviceId?: string) => {
       const initGen = ++micInitGenRef.current;
+      const mobileExclusive = isMobileOrExclusiveMicEnvironment();
 
       if (typeof window !== 'undefined' && window.isSecureContext === false) {
         const msg =
@@ -1104,12 +1168,56 @@ export function useGlobalVoiceAgent(
         setVoiceFeedbackText(msg);
         return;
       }
+
+      // On mobile/touch devices, give SpeechRecognition exclusive mic ownership whenever supported
+      if (mobileExclusive && !speechRecDisabledRef.current && detectSpeechRecognitionClass()) {
+        releaseMediaStreamForExclusiveSpeech();
+        const permState = await queryMicrophonePermission();
+        if (!isMountedRef.current || initGen !== micInitGenRef.current) return;
+        if (permState === 'denied') {
+          const msg =
+            'Microphone permission denied. Allow microphone access in browser settings and click Restart Voice.';
+          setMicError(msg);
+          updateDiagnostics({ micPermissionState: 'denied' });
+          audioPlaybackManager.setErrorState(msg);
+          setVoiceFeedbackText(msg);
+          return;
+        }
+        if (!hasUserGestureRef.current && permState !== 'granted') {
+          updateDiagnostics({
+            micPermissionState: 'unknown',
+            speechRecognitionSupported: true
+          });
+          setVoiceFeedbackText('Tap the Orb, Mic, or PTT button to enable voice commands.');
+          return;
+        }
+        setMicError(null);
+        updateDiagnostics({
+          micPermissionState: permState === 'granted' ? 'granted' : 'unknown',
+          speechRecognitionSupported: true
+        });
+        initSpeechRecognition();
+        return;
+      }
+
       if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
         updateDiagnostics({ micPermissionState: 'unavailable' });
         if (!speechRecDisabledRef.current) {
           initSpeechRecognition();
         }
         return;
+      }
+
+      if (mobileExclusive && !hasUserGestureRef.current) {
+        const prePerm = await queryMicrophonePermission();
+        if (!isMountedRef.current || initGen !== micInitGenRef.current) return;
+        if (prePerm !== 'granted') {
+          updateDiagnostics({
+            micPermissionState: prePerm === 'denied' ? 'denied' : 'unknown'
+          });
+          setVoiceFeedbackText('Tap the Orb, Mic, or PTT button to enable voice commands.');
+          return;
+        }
       }
 
       try {
@@ -1262,7 +1370,7 @@ export function useGlobalVoiceAgent(
         }
       }
     },
-    [initSpeechRecognition, startContinuousVadLoop, updateDiagnostics]
+    [initSpeechRecognition, releaseMediaStreamForExclusiveSpeech, startContinuousVadLoop, updateDiagnostics]
   );
 
   const stopHandsFree = useCallback(() => {
@@ -1343,6 +1451,7 @@ export function useGlobalVoiceAgent(
   }, [updateDiagnostics]);
 
   const toggleHandsFree = useCallback(() => {
+    hasUserGestureRef.current = true;
     const next = !isHandsFree;
     setIsHandsFree(next);
     handsFreeRef.current = next;
@@ -1355,7 +1464,56 @@ export function useGlobalVoiceAgent(
     }
   }, [initHandsFreeMic, isHandsFree, showTransientFeedback, stopHandsFree]);
 
+  const finalizeSpeechOnlyPtt = useCallback(
+    (resumeHandsFree: boolean) => {
+      if (pttSubmittedRef.current) return;
+      pttSubmittedRef.current = true;
+      pushToTalkRef.current = false;
+      setIsPushToTalkActive(false);
+      setIsListening(false);
+      audioPlaybackManager.setListeningState(false);
+
+      if (pttRecognitionRef.current) {
+        try {
+          pttRecognitionRef.current.onresult = null;
+          pttRecognitionRef.current.onerror = null;
+          pttRecognitionRef.current.onend = null;
+          pttRecognitionRef.current.abort();
+        } catch {}
+        pttRecognitionRef.current = null;
+      }
+
+      const localTranscript = pttCapturedTextRef.current.trim();
+      pttCapturedTextRef.current = '';
+
+      if (localTranscript.length > 1) {
+        lastSpeechRecAtRef.current = Date.now();
+        if (!isDuplicateTranscript(localTranscript)) {
+          void submitCommand(localTranscript, { fromVoice: true, source: 'voice' });
+        }
+      } else {
+        showTransientFeedback('No speech detected. Tap PTT and speak clearly.', 2500);
+      }
+
+      if (
+        resumeHandsFree &&
+        handsFreeRef.current &&
+        isMountedRef.current &&
+        !speechRecDisabledRef.current &&
+        !speechRecognitionRef.current
+      ) {
+        setTimeout(() => {
+          if (handsFreeRef.current && isMountedRef.current && !speechRecognitionRef.current) {
+            initSpeechRecognition();
+          }
+        }, 200);
+      }
+    },
+    [initSpeechRecognition, showTransientFeedback, submitCommand]
+  );
+
   const startPushToTalk = useCallback(async () => {
+    hasUserGestureRef.current = true;
     await audioPlaybackManager.unlockAudioOutput();
     if (audioPlaybackManager.isCurrentlySpeaking()) {
       await audioPlaybackManager.stopAll('ptt_interruption');
@@ -1364,6 +1522,82 @@ export function useGlobalVoiceAgent(
       setMicError('Microphone requires HTTPS or localhost.');
       return;
     }
+
+    const mobileExclusive = isMobileOrExclusiveMicEnvironment();
+    const SpeechRecognitionClass = !speechRecDisabledRef.current ? detectSpeechRecognitionClass() : null;
+
+    // On mobile browsers with Web Speech API, run exclusive SpeechRecognition PTT without competing MediaRecorder
+    if (mobileExclusive && SpeechRecognitionClass) {
+      try {
+        setMicError(null);
+        releaseMediaStreamForExclusiveSpeech();
+        if (speechRecognitionRef.current) {
+          try {
+            speechRecognitionRef.current.onstart = null;
+            speechRecognitionRef.current.onresult = null;
+            speechRecognitionRef.current.onerror = null;
+            speechRecognitionRef.current.onend = null;
+            speechRecognitionRef.current.abort();
+          } catch {}
+          speechRecognitionRef.current = null;
+        }
+        if (pttRecognitionRef.current) {
+          try {
+            pttRecognitionRef.current.onresult = null;
+            pttRecognitionRef.current.onerror = null;
+            pttRecognitionRef.current.onend = null;
+            pttRecognitionRef.current.abort();
+          } catch {}
+          pttRecognitionRef.current = null;
+        }
+
+        pttChunksRef.current = [];
+        pttCapturedTextRef.current = '';
+        pttSubmittedRef.current = false;
+
+        const pttRec = new SpeechRecognitionClass();
+        pttRec.continuous = false;
+        pttRec.interimResults = true;
+        pttRec.lang = audioPlaybackManager.getSnapshot().config.language || 'en-IN';
+        pttRec.onresult = (event: any) => {
+          let combined = '';
+          for (let i = 0; i < event.results.length; i++) {
+            combined += event.results[i][0].transcript;
+          }
+          const trimmed = combined.trim();
+          if (trimmed) {
+            pttCapturedTextRef.current = trimmed;
+            setLivePromptText(trimmed);
+            setVoiceFeedbackText(`Push-to-Talk: "${trimmed}"`);
+          }
+        };
+        pttRec.onerror = (ev: any) => {
+          if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+            setMicError('Microphone permission denied. Allow microphone access in browser settings.');
+          }
+          finalizeSpeechOnlyPtt(true);
+        };
+        pttRec.onend = () => {
+          finalizeSpeechOnlyPtt(true);
+        };
+
+        pushToTalkRef.current = true;
+        setIsPushToTalkActive(true);
+        setIsListening(true);
+        audioPlaybackManager.setListeningState(true);
+        setVoiceFeedbackText('Push-to-Talk active — speak now...');
+        pttRec.start();
+        pttRecognitionRef.current = pttRec;
+        return;
+      } catch (err: any) {
+        pushToTalkRef.current = false;
+        setIsPushToTalkActive(false);
+        setIsListening(false);
+        audioPlaybackManager.setListeningState(false);
+        console.warn('[PTT] Mobile SpeechRecognition notice, falling back to MediaRecorder:', err?.message || err);
+      }
+    }
+
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       setMicError('Push-to-Talk recording is not supported in this browser.');
       return;
@@ -1397,7 +1631,6 @@ export function useGlobalVoiceAgent(
       }
 
       // Pause continuous SpeechRecognition during PTT so Chrome does not reject a second instance.
-      const SpeechRecognitionClass = !speechRecDisabledRef.current ? detectSpeechRecognitionClass() : null;
       if (SpeechRecognitionClass && speechRecognitionRef.current) {
         try {
           speechRecognitionRef.current.onresult = null;
@@ -1518,23 +1751,44 @@ export function useGlobalVoiceAgent(
       updateDiagnostics({ lastErrorCode: normalized.code });
       setMicError(normalized.message);
     }
-  }, [handleAudioSlice, initSpeechRecognition, isDuplicateTranscript, submitCommand, updateDiagnostics]);
+  }, [
+    finalizeSpeechOnlyPtt,
+    handleAudioSlice,
+    initSpeechRecognition,
+    isDuplicateTranscript,
+    releaseMediaStreamForExclusiveSpeech,
+    submitCommand,
+    updateDiagnostics
+  ]);
 
   const stopPushToTalk = useCallback(() => {
+    if (pttRecorderRef.current && pttRecorderRef.current.state === 'recording') {
+      if (pttRecognitionRef.current) {
+        try {
+          pttRecognitionRef.current.stop();
+        } catch {}
+      }
+      try {
+        pttRecorderRef.current.stop();
+      } catch {}
+      return;
+    }
+
     if (pttRecognitionRef.current) {
       try {
         pttRecognitionRef.current.stop();
       } catch {}
+      setTimeout(() => {
+        finalizeSpeechOnlyPtt(true);
+      }, 180);
+      return;
     }
-    if (pttRecorderRef.current && pttRecorderRef.current.state === 'recording') {
-      try {
-        pttRecorderRef.current.stop();
-      } catch {}
-    } else {
-      pushToTalkRef.current = false;
-      setIsPushToTalkActive(false);
-    }
-  }, []);
+
+    pushToTalkRef.current = false;
+    setIsPushToTalkActive(false);
+    setIsListening(false);
+    audioPlaybackManager.setListeningState(false);
+  }, [finalizeSpeechOnlyPtt]);
 
   const selectMicDevice = useCallback(
     async (deviceId: string) => {
@@ -1548,6 +1802,7 @@ export function useGlobalVoiceAgent(
   );
 
   const triggerMicListen = useCallback(() => {
+    hasUserGestureRef.current = true;
     void audioPlaybackManager.unlockAudioOutput();
     if (audioPlaybackManager.isCurrentlySpeaking()) {
       void audioPlaybackManager.stopAll('mic_interruption');
@@ -1576,6 +1831,7 @@ export function useGlobalVoiceAgent(
   }, [initSpeechRecognition, isHandsFree, startPushToTalk, stopPushToTalk, toggleHandsFree]);
 
   const restartVoiceSession = useCallback(async () => {
+    hasUserGestureRef.current = true;
     stopHandsFree();
     speechRecDisabledRef.current = false;
     speechRecNetworkFailuresRef.current = 0;
@@ -1739,14 +1995,21 @@ export function useGlobalVoiceAgent(
     void bootstrapVoice();
 
     const handleUnlock = () => {
+      hasUserGestureRef.current = true;
       void audioPlaybackManager.unlockAudioOutput();
       if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
         void audioContextRef.current.resume().then(() => {
           updateDiagnostics({ audioContextState: audioContextRef.current?.state || 'running' });
         }).catch(() => {});
       }
-      if (handsFreeRef.current && !speechRecognitionRef.current && !speechRecDisabledRef.current) {
-        initSpeechRecognitionRef.current();
+      if (handsFreeRef.current) {
+        if (isMobileOrExclusiveMicEnvironment()) {
+          if (!speechRecognitionRef.current && !streamRef.current) {
+            void initHandsFreeMicRef.current();
+          }
+        } else if (!speechRecognitionRef.current && !speechRecDisabledRef.current) {
+          initSpeechRecognitionRef.current();
+        }
       }
       if (
         pendingOnboardingOnGestureRef.current &&
@@ -1772,6 +2035,18 @@ export function useGlobalVoiceAgent(
           try {
             mediaRecorderRef.current.stop();
           } catch {}
+        }
+        if (isMobileOrExclusiveMicEnvironment() && speechRecognitionRef.current) {
+          try {
+            speechRecognitionRef.current.onstart = null;
+            speechRecognitionRef.current.onresult = null;
+            speechRecognitionRef.current.onerror = null;
+            speechRecognitionRef.current.onend = null;
+            speechRecognitionRef.current.abort();
+          } catch {}
+          speechRecognitionRef.current = null;
+          setIsListening(false);
+          audioPlaybackManager.setListeningState(false);
         }
       } else if (document.visibilityState === 'visible' && handsFreeRef.current) {
         if (audioContextRef.current && audioContextRef.current.state === 'suspended') {

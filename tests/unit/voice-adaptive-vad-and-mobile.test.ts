@@ -7,6 +7,7 @@ import {
   computeAdaptiveVadThreshold,
   createAdaptiveVadState,
   evaluateAdaptiveVadFrame,
+  isMobileOrExclusiveMicEnvironment,
   selectBestMediaRecorderMimeType
 } from '../../apps/web/src/services/VoiceCapabilities.js';
 import { AudioPlaybackManager } from '../../apps/web/src/services/AudioPlaybackManager.js';
@@ -121,5 +122,40 @@ describe('Adaptive VAD, Mobile MediaRecorder & Cross-Device Voice Capabilities',
 
     await persistence.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test('isMobileOrExclusiveMicEnvironment identifies Android, iOS, iPadOS touch, and desktop environments', () => {
+    assert.strictEqual(
+      isMobileOrExclusiveMicEnvironment(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36',
+        5,
+        true
+      ),
+      true
+    );
+    assert.strictEqual(
+      isMobileOrExclusiveMicEnvironment(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
+        5,
+        true
+      ),
+      true
+    );
+    assert.strictEqual(
+      isMobileOrExclusiveMicEnvironment(
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15',
+        5,
+        false
+      ),
+      true
+    );
+    assert.strictEqual(
+      isMobileOrExclusiveMicEnvironment(
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36',
+        0,
+        false
+      ),
+      false
+    );
   });
 });

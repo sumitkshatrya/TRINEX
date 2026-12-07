@@ -27,6 +27,27 @@ export function detectSpeechRecognitionClass(): any | null {
   return (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition || null;
 }
 
+/**
+ * Mobile / tablet browsers (Android Chrome, iOS Safari, WebViews) enforce single-pipeline
+ * exclusive microphone hardware ownership: holding an active getUserMedia + MediaRecorder stream
+ * simultaneously starves Web Speech API (causing "audio-capture" errors).
+ */
+export function isMobileOrExclusiveMicEnvironment(
+  userAgent: string = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '',
+  maxTouchPoints: number = typeof navigator !== 'undefined' ? navigator.maxTouchPoints || 0 : 0,
+  coarsePointer: boolean = typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    Boolean(window.matchMedia('(pointer: coarse)')?.matches)
+): boolean {
+  if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(userAgent)) {
+    return true;
+  }
+  if (maxTouchPoints > 1 && /Macintosh/i.test(userAgent)) {
+    return true;
+  }
+  return Boolean(coarsePointer);
+}
+
 export function selectBestMediaRecorderMimeType(
   mediaRecorderClass: typeof MediaRecorder | undefined = typeof MediaRecorder !== 'undefined'
     ? MediaRecorder
