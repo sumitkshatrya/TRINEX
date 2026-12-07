@@ -54,9 +54,10 @@ export class WebSocketManager {
       this.broadcast(WsEventNames.ORB_STATE, { orbState });
     });
 
-    // Broadcast voice config & playback cancellation across tabs/clients
+    // Broadcast voice config & playback cancellation scoped to target user when present
     this.state.voiceSessionManager.onEvent((event, payload) => {
-      this.broadcast(event, payload);
+      const targetUserId = typeof payload?.userId === 'string' ? payload.userId : undefined;
+      this.broadcast(event, payload, targetUserId);
     });
   }
 
@@ -158,7 +159,7 @@ export class WebSocketManager {
     });
   }
 
-  public broadcast(event: string, payload: any): void {
+  public broadcast(event: string, payload: any, targetUserId?: string): void {
     const msg: WsMessage = {
       event,
       timestamp: new Date().toISOString(),
@@ -167,12 +168,17 @@ export class WebSocketManager {
     const serialized = JSON.stringify(msg);
 
     for (const client of this.clients) {
-      if (client.readyState === WebSocket.OPEN) {
-        try {
-          client.send(serialized);
-        } catch {
-          this.clients.delete(client);
+      if (client.readyState !== WebSocket.OPEN) continue;
+      if (targetUserId && targetUserId !== 'default') {
+        const clientUser = (client as WebSocket & { userId?: string }).userId;
+        if (clientUser !== targetUserId && clientUser !== 'admin') {
+          continue;
         }
+      }
+      try {
+        client.send(serialized);
+      } catch {
+        this.clients.delete(client);
       }
     }
   }

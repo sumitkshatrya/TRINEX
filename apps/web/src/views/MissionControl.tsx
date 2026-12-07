@@ -137,7 +137,9 @@ export const MissionControl: React.FC<MissionControlProps> = ({
 
               {/* Action Buttons */}
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {current.status !== 'completed' && current.status !== 'cancelled' && (
+                {current.status !== 'completed' &&
+                  current.status !== 'cancelled' &&
+                  current.status !== 'failed' && (
                   <button
                     type="button"
                     onClick={() => onCancelMission(current.id)}

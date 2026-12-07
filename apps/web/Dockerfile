@@ -7,8 +7,12 @@ COPY packages/ ./packages/
 COPY apps/web/ ./apps/web/
 COPY tsconfig.base.json ./
 
+ARG VITE_API_BASE=""
+ENV VITE_API_BASE=$VITE_API_BASE
+ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
+
 RUN npm ci
-RUN npm --workspace=@deskpilot/web run build
+RUN npm --workspace=@deskpilot/shared-types --workspace=@deskpilot/voice-engine run build && npm --workspace=@deskpilot/web run build
 
 FROM nginx:alpine AS runner
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html

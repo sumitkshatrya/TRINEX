@@ -93,6 +93,18 @@ export class MissionEngine {
     };
 
     this.missions.set(id, mission);
+    if (this.missions.size > 500) {
+      for (const [oldId, oldMission] of this.missions.entries()) {
+        if (this.missions.size <= 500) break;
+        if (
+          oldMission.status === 'completed' ||
+          oldMission.status === 'failed' ||
+          oldMission.status === 'cancelled'
+        ) {
+          this.missions.delete(oldId);
+        }
+      }
+    }
     this.emit('mission.created', mission);
     return mission;
   }

@@ -190,6 +190,9 @@ export class PermissionEngine {
 
     this.pendingApprovals.delete(id);
     this.approvalHistory.push(request);
+    if (this.approvalHistory.length > 500) {
+      this.approvalHistory.splice(0, this.approvalHistory.length - 500);
+    }
     return request;
   }
 

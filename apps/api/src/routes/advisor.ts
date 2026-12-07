@@ -26,7 +26,7 @@ export function createAdvisorRouter(state: AppState): Router {
   router.get('/advisor/analyze', async (req, res) => {
     try {
       const benchmark = await analyzer.analyze();
-      state.logAudit('user', 'advisor:analyze_market', 'system', 'LOW', 'SUCCESS', {
+      state.logAudit(req.auth?.userId || 'user', 'advisor:analyze_market', 'system', 'LOW', 'SUCCESS', {
         overallScore: benchmark.overallScore,
         maturity: benchmark.marketMaturity
       });
@@ -45,7 +45,7 @@ export function createAdvisorRouter(state: AppState): Router {
     const { featureName, description, targetFiles } = req.body;
 
     if (state.permissionEngine.isEmergencyStopActive()) {
-      state.logAudit('user', 'advisor:evolve_project', featureName, 'MEDIUM', 'INTERCEPTED', {
+      state.logAudit(req.auth?.userId || 'user', 'advisor:evolve_project', featureName, 'MEDIUM', 'INTERCEPTED', {
         reason: state.permissionEngine.getEmergencyStopReason()
       });
       return res.status(403).json({
@@ -63,7 +63,7 @@ export function createAdvisorRouter(state: AppState): Router {
         expectedImpact: 'Commercial standard upgrade'
       });
 
-      state.logAudit('user', 'advisor:evolve_project', featureName, 'MEDIUM', 'SUCCESS', {
+      state.logAudit(req.auth?.userId || 'user', 'advisor:evolve_project', featureName, 'MEDIUM', 'SUCCESS', {
         appliedChanges: result.appliedChanges
       });
 

@@ -76,10 +76,12 @@ export function createCommandsRouter(state: AppState): Router {
     validateParams(CommandIdParamSchema),
     validateBody(VerifyClientSchema),
     (req, res) => {
+      const enforceOwnership = Boolean(req.auth?.authenticated && req.auth.role !== 'admin');
       const updated = state.commandOrchestrator.verifyClientOutcome(
         String(req.params.commandId),
         req.body,
-        req.auth?.userId || 'default'
+        req.auth?.userId || 'default',
+        enforceOwnership
       );
       if (!updated) {
         return res.status(404).json({ success: false, error: 'Command record not found' });
@@ -90,12 +92,19 @@ export function createCommandsRouter(state: AppState): Router {
 
   router.get('/commands/history', (req, res) => {
     const limit = Number(req.query.limit) || 50;
-    const history = state.commandOrchestrator.getHistory(limit);
+    const scopedUserId =
+      req.auth?.authenticated && req.auth.role !== 'admin' ? req.auth.userId : undefined;
+    const history = state.commandOrchestrator.getHistory(limit, scopedUserId);
     res.json({ success: true, count: history.length, commands: history });
   });
 
   router.get('/commands/memory', (req, res) => {
-    const userId = typeof req.query.userId === 'string' && req.query.userId.trim() ? req.query.userId.trim() : 'default';
+    const isScopedUser = Boolean(req.auth?.authenticated && req.auth.role !== 'admin');
+    const userId = isScopedUser
+      ? req.auth!.userId
+      : typeof req.query.userId === 'string' && req.query.userId.trim()
+      ? req.query.userId.trim()
+      : req.auth?.userId || 'default';
     const turns = state.commandOrchestrator.getConversationMemory(userId);
     res.json({ success: true, count: turns.length, turns });
   });

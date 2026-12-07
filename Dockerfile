@@ -33,6 +33,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=4000
 ENV HOST=0.0.0.0
+ENV DATA_DIR=/app/apps/api/data
 
 # Install curl for healthcheck probe
 RUN apk add --no-cache curl && mkdir -p /app/apps/api/data && chown -R node:node /app

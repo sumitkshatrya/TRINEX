@@ -24,7 +24,7 @@ import { createProjectsRouter } from './routes/projects.js';
 import { requestTelemetryMiddleware } from './middleware/request-telemetry.js';
 import { securityHeadersMiddleware } from './middleware/security-headers.js';
 import { createRateLimiter } from './middleware/rate-limiter.js';
-import { authenticateRequest } from './middleware/auth.js';
+import { authenticateRequest, isAuthEnforced } from './middleware/auth.js';
 
 // Top-level Process Safety Boundaries (prevents child process or network unhandled errors from terminating daemon)
 process.on('uncaughtException', (err: any) => {
@@ -93,7 +93,7 @@ setWsClientCountProvider(() => wsManager.getConnectedClientCount());
 // Versioned API Routes (/api/v1)
 const apiV1 = express.Router();
 apiV1.use(createHealthRouter(globalState));
-apiV1.use(authenticateRequest({ allowPublicHealth: true }));
+apiV1.use(authenticateRequest({ allowPublicHealth: true, allowPublicAuth: true }));
 apiV1.use(createCommandsRouter(globalState));
 apiV1.use(createAppsRouter(globalState));
 apiV1.use(createMissionsRouter(globalState));
@@ -137,7 +137,14 @@ app.use((err: any, req: express.Request, res: express.Response, _next: express.N
 
 // Start Server
 if (process.env.NODE_ENV !== 'test') {
-  server.listen(port, () => {
+  if (process.env.NODE_ENV === 'production' && !isAuthEnforced()) {
+    console.warn(
+      '[TRINEX Security Warning] Running in production with AUTH_REQUIRED disabled and no TRINEX_API_TOKEN configured. Set AUTH_REQUIRED=true and TRINEX_API_TOKEN before exposing publicly.'
+    );
+  }
+  server.keepAliveTimeout = 65000;
+  server.headersTimeout = 66000;
+  server.listen({ port: Number(port), host: process.env.HOST || undefined, backlog: 2048 }, () => {
     console.log(`[TRINEX AI API] Running on http://localhost:${port}`);
     console.log(`[TRINEX AI API] WebSockets available on ws://localhost:${port}/ws`);
   });

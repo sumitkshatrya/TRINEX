@@ -35,6 +35,7 @@ export interface ExecuteCommandInput {
 export class CommandOrchestrator {
   private planner: MissionPlanner;
   private commandHistory: CommandExecutionResult[] = [];
+  private commandOwners = new Map<string, string>();
   private conversationMemory = new Map<string, CommandConversationTurn[]>();
   private recentCommandDedupe = new Map<string, { commandId: string; at: number; result: CommandExecutionResult }>();
   private recentUrlNavigation = new Map<string, number>();
@@ -43,8 +44,27 @@ export class CommandOrchestrator {
     this.planner = new MissionPlanner(state);
   }
 
-  public getHistory(limit = 50): CommandExecutionResult[] {
-    return this.commandHistory.slice(0, Math.min(Math.max(1, limit), 200));
+  public getHistory(limit = 50, userId?: string): CommandExecutionResult[] {
+    const cap = Math.min(Math.max(1, limit), 200);
+    if (!userId) {
+      return this.commandHistory.slice(0, cap);
+    }
+    return this.commandHistory
+      .filter((c) => this.commandOwners.get(c.commandId) === userId)
+      .slice(0, cap);
+  }
+
+  private pruneExpiringMaps(now: number): void {
+    if (this.recentCommandDedupe.size > 200) {
+      for (const [k, v] of this.recentCommandDedupe.entries()) {
+        if (now - v.at > 5000) this.recentCommandDedupe.delete(k);
+      }
+    }
+    if (this.recentUrlNavigation.size > 200) {
+      for (const [k, at] of this.recentUrlNavigation.entries()) {
+        if (now - at > 5000) this.recentUrlNavigation.delete(k);
+      }
+    }
   }
 
   public getConversationMemory(userId = 'default'): CommandConversationTurn[] {
@@ -77,10 +97,12 @@ export class CommandOrchestrator {
     this.conversationMemory.set(userId, list);
   }
 
-  private recordResult(res: CommandExecutionResult): void {
+  private recordResult(res: CommandExecutionResult, userId = 'default'): void {
+    this.commandOwners.set(res.commandId, userId);
     this.commandHistory.unshift(res);
     if (this.commandHistory.length > 300) {
-      this.commandHistory.pop();
+      const evicted = this.commandHistory.pop();
+      if (evicted) this.commandOwners.delete(evicted.commandId);
     }
   }
 
@@ -360,9 +382,11 @@ export class CommandOrchestrator {
     }
 
     // Duplicate command prevention window (1.8s)
+    const nowMs = Date.now();
+    this.pruneExpiringMaps(nowMs);
     const dedupeKey = `${userId}:${inputData.source}:${normalizedInput.toLowerCase()}`;
     const prevDedupe = this.recentCommandDedupe.get(dedupeKey);
-    if (prevDedupe && Date.now() - prevDedupe.at < 1800) {
+    if (prevDedupe && nowMs - prevDedupe.at < 1800) {
       return {
         ...prevDedupe.result,
         result: {
@@ -456,7 +480,7 @@ export class CommandOrchestrator {
         };
         this.appendTurn(userId, 'assistant', res.spokenResponse!, 'internal_navigation', commandId);
         this.state.logAudit(userId, 'command:internal_nav', nav.section, 'LOW', 'SUCCESS', { source: inputData.source });
-        this.recordResult(res);
+        this.recordResult(res, userId);
         this.recentCommandDedupe.set(dedupeKey, { commandId, at: Date.now(), result: res });
         return res;
       }
@@ -491,7 +515,7 @@ export class CommandOrchestrator {
                   ? 'Female voice selected. TRINEX AI is ready.'
                   : 'TRINEX male voice selected.'
             };
-            this.recordResult(res);
+            this.recordResult(res, userId);
             return res;
           }
           if (vc.type === 'stop_speaking' || vc.type === 'mute_voice' || vc.type === 'resume_voice') {
@@ -520,7 +544,7 @@ export class CommandOrchestrator {
               spokenResponse:
                 vc.type === 'resume_voice' ? 'Voice output resumed.' : undefined
             };
-            this.recordResult(res);
+            this.recordResult(res, userId);
             return res;
           }
         }
@@ -561,7 +585,7 @@ export class CommandOrchestrator {
           spokenResponse: reply
         };
         this.appendTurn(userId, 'assistant', reply, 'voice_conversation', commandId);
-        this.recordResult(res);
+        this.recordResult(res, userId);
         return res;
       }
 
@@ -600,7 +624,7 @@ export class CommandOrchestrator {
             clientActions: [{ type: 'navigate_section', section: 'personal_brain', label: 'Personal Brain' }],
             spokenResponse: 'Saved to Personal Brain.'
           };
-          this.recordResult(res);
+          this.recordResult(res, userId);
           return res;
         }
 
@@ -646,7 +670,7 @@ export class CommandOrchestrator {
               ? 'Emergency Stop activated. All operations halted.'
               : 'Emergency Stop reset. Operations resumed.'
           };
-          this.recordResult(res);
+          this.recordResult(res, userId);
           return res;
         }
       }
@@ -750,7 +774,8 @@ export class CommandOrchestrator {
         // Duplicate URL navigation guard (3s) when not already opened by client gesture
         const now = Date.now();
         for (const u of validatedUrls) {
-          const prevAt = this.recentUrlNavigation.get(u) || 0;
+          const navKey = `${userId}:${u}`;
+          const prevAt = this.recentUrlNavigation.get(navKey) || 0;
           if (!allClientOpened && now - prevAt < 3000) {
             const dupRes: CommandExecutionResult = {
               commandId,
@@ -769,7 +794,7 @@ export class CommandOrchestrator {
             };
             return dupRes;
           }
-          this.recentUrlNavigation.set(u, now);
+          this.recentUrlNavigation.set(`${userId}:${u}`, now);
         }
 
         // Create mission record for auditability & Mission Control visibility
@@ -877,7 +902,7 @@ export class CommandOrchestrator {
           navStatus === 'failed' ? 'FAILURE' : 'SUCCESS',
           { commandId, missionId: executedMission.id, source: inputData.source }
         );
-        this.recordResult(navRes);
+        this.recordResult(navRes, userId);
         this.recentCommandDedupe.set(dedupeKey, { commandId, at: Date.now(), result: navRes });
         return navRes;
       }
@@ -973,7 +998,7 @@ export class CommandOrchestrator {
         classification.intent,
         commandId
       );
-      this.recordResult(res);
+      this.recordResult(res, userId);
       this.recentCommandDedupe.set(dedupeKey, { commandId, at: Date.now(), result: res });
       return res;
     } catch (err: any) {
@@ -992,7 +1017,7 @@ export class CommandOrchestrator {
         verificationEvidence: { verified: false, method: 'exception_boundary' },
         clientActions: []
       };
-      this.recordResult(errRes);
+      this.recordResult(errRes, userId);
       return errRes;
     }
   }
@@ -1000,10 +1025,17 @@ export class CommandOrchestrator {
   public verifyClientOutcome(
     commandId: string,
     payload: { url: string; opened: boolean; popupBlocked?: boolean; error?: string },
-    userId = 'default'
+    userId = 'default',
+    enforceOwnership = false
   ): CommandExecutionResult | null {
     const cmd = this.commandHistory.find((c) => c.commandId === commandId);
     if (!cmd) return null;
+    if (enforceOwnership) {
+      const owner = this.commandOwners.get(commandId);
+      if (owner && owner !== userId) {
+        return null;
+      }
+    }
 
     cmd.completedAt = new Date().toISOString();
     if (payload.opened && !payload.popupBlocked) {

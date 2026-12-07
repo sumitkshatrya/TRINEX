@@ -1,17 +1,38 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, Suspense, lazy } from 'react';
 import { Sidebar, NavSection } from './components/Sidebar';
 import { TopHeader } from './components/TopHeader';
 import { CommandCenter } from './views/CommandCenter';
-import { MissionControl } from './views/MissionControl';
-import { DigitalWorldExplorer } from './views/DigitalWorldExplorer';
-import { SkillForge } from './views/SkillForge';
-import { PersonalBrain } from './views/PersonalBrain';
-import { MissionHistory } from './views/MissionHistory';
-import { ProofOfWork } from './views/ProofOfWork';
-import { IntegrationsHub } from './views/IntegrationsHub';
-import { Marketplace } from './views/Marketplace';
-import { SecurityCenter } from './views/SecurityCenter';
-import { Settings } from './views/Settings';
+
+const MissionControl = lazy(() =>
+  import('./views/MissionControl').then((m) => ({ default: m.MissionControl }))
+);
+const DigitalWorldExplorer = lazy(() =>
+  import('./views/DigitalWorldExplorer').then((m) => ({ default: m.DigitalWorldExplorer }))
+);
+const SkillForge = lazy(() =>
+  import('./views/SkillForge').then((m) => ({ default: m.SkillForge }))
+);
+const PersonalBrain = lazy(() =>
+  import('./views/PersonalBrain').then((m) => ({ default: m.PersonalBrain }))
+);
+const MissionHistory = lazy(() =>
+  import('./views/MissionHistory').then((m) => ({ default: m.MissionHistory }))
+);
+const ProofOfWork = lazy(() =>
+  import('./views/ProofOfWork').then((m) => ({ default: m.ProofOfWork }))
+);
+const IntegrationsHub = lazy(() =>
+  import('./views/IntegrationsHub').then((m) => ({ default: m.IntegrationsHub }))
+);
+const Marketplace = lazy(() =>
+  import('./views/Marketplace').then((m) => ({ default: m.Marketplace }))
+);
+const SecurityCenter = lazy(() =>
+  import('./views/SecurityCenter').then((m) => ({ default: m.SecurityCenter }))
+);
+const Settings = lazy(() =>
+  import('./views/Settings').then((m) => ({ default: m.Settings }))
+);
 import { audioPlaybackManager } from './services/AudioPlaybackManager';
 import { useGlobalVoiceAgent } from './hooks/useGlobalVoiceAgent';
 import { resolveClientLaunchUrls } from '@deskpilot/voice-engine';
@@ -492,7 +513,6 @@ export const App: React.FC = () => {
           void fetchPermissions();
           void fetchMemories();
           void fetchAuditLogs();
-          void fetchResources();
           return;
         }
       } catch {}
@@ -1050,7 +1070,14 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentSection === 'mission_control' && (
+          <Suspense
+            fallback={
+              <div className="flex-1 flex items-center justify-center text-xs text-gray-400">
+                Loading workspace view...
+              </div>
+            }
+          >
+            {currentSection === 'mission_control' && (
             <MissionControl
               missions={missions}
               selectedMission={selectedMission}
@@ -1130,7 +1157,8 @@ export const App: React.FC = () => {
             />
           )}
 
-          {currentSection === 'settings' && <Settings />}
+            {currentSection === 'settings' && <Settings />}
+          </Suspense>
         </main>
       </div>
     </div>

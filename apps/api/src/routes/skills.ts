@@ -46,7 +46,7 @@ export function createSkillsRouter(state: AppState): express.Router {
         state.persistence.saveInstalledMarketplaceSkillIds(installed);
       }
 
-      state.logAudit('user', 'INSTALL_MARKETPLACE_SKILL', marketplaceSkillId, skill.riskLevel, 'SUCCESS');
+      state.logAudit(req.auth?.userId || 'user', 'INSTALL_MARKETPLACE_SKILL', marketplaceSkillId, skill.riskLevel, 'SUCCESS');
 
       res.json({
         success: true,
@@ -95,7 +95,7 @@ export function createSkillsRouter(state: AppState): express.Router {
       // Persist to disk
       state.persistence.saveSkills(state.skills);
 
-      state.logAudit('user', 'CREATE_SKILL', newSkill.id, newSkill.riskLevel, 'SUCCESS', {
+      state.logAudit(req.auth?.userId || 'user', 'CREATE_SKILL', newSkill.id, newSkill.riskLevel, 'SUCCESS', {
         skillName: newSkill.name,
         stepsCount: newSkill.steps.length
       });
@@ -140,7 +140,7 @@ export function createSkillsRouter(state: AppState): express.Router {
         console.error(`[SkillsRouter] Background execution failed for ${mission.id}:`, err);
       });
 
-      state.logAudit('user', 'RUN_SKILL', skill.id, skill.riskLevel, 'SUCCESS', {
+      state.logAudit(req.auth?.userId || 'user', 'RUN_SKILL', skill.id, skill.riskLevel, 'SUCCESS', {
         missionId: mission.id,
         skillName: skill.name
       });
@@ -169,7 +169,7 @@ export function createSkillsRouter(state: AppState): express.Router {
       state.toolRegistry.unregister(`skill.${targetId}`);
       state.persistence.saveSkills(state.skills);
 
-      state.logAudit('user', 'DELETE_SKILL', targetId, 'LOW', 'SUCCESS');
+      state.logAudit(req.auth?.userId || 'user', 'DELETE_SKILL', targetId, 'LOW', 'SUCCESS');
 
       res.json({
         success: true,

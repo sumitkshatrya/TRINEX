@@ -1,10 +1,24 @@
-import { spawn, exec } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import http from 'node:http';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+async function openUrlViaPowerShell(url: string): Promise<void> {
+  const b64 = Buffer.from(url, 'utf8').toString('base64');
+  const psScript = `
+$u = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}'))
+Start-Process -FilePath $u -ErrorAction SilentlyContinue
+`;
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { timeout: 6000, windowsHide: true }
+  );
+}
 
 export interface JobListing {
   id: string;
@@ -74,7 +88,14 @@ export class BrowserController {
   public resolveSafeWebUrl(query: string): string {
     const trimmed = query.trim().replace(/^['"]|['"]$/g, '');
     if (/^https?:\/\//i.test(trimmed)) {
-      return trimmed;
+      if (/[\r\n\0\x00-\x1f\s"']/.test(trimmed)) {
+        throw new Error('Security violation: URL contains illegal characters');
+      }
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Security violation: Only HTTP/HTTPS URLs are permitted');
+      }
+      return parsed.toString();
     }
 
     const clean = trimmed.toLowerCase();
@@ -176,9 +197,8 @@ export class BrowserController {
         }
         return true;
       } catch (err) {
-        // Fallback to standard Windows launch with escaped URL
-        const escaped = safeUrl.replace(/'/g, "''");
-        await execAsync(`powershell -NoProfile -Command "Start-Process '${escaped}' -ErrorAction SilentlyContinue"`);
+        // Fallback to standard Windows launch with encoded PowerShell URL
+        await openUrlViaPowerShell(safeUrl);
         return true;
       }
     }
@@ -232,10 +252,9 @@ export class BrowserController {
       }
     }
 
-    // Direct Windows launch fallback with escaped safe URL
+    // Direct Windows launch fallback with encoded PowerShell URL
     try {
-      const escaped = safeUrl.replace(/'/g, "''");
-      await execAsync(`powershell -NoProfile -Command "Start-Process '${escaped}' -ErrorAction SilentlyContinue"`);
+      await openUrlViaPowerShell(safeUrl);
       return {
         success: true,
         action: 'navigate',

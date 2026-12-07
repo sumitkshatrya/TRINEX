@@ -94,6 +94,12 @@ export function createAppsRouter(state: AppState): Router {
           error: 'Security violation: appNameOrPath contains illegal shell characters'
         });
       }
+      if (Array.isArray(args) && args.some((a) => /[\r\n\0\x00-\x1f]/.test(String(a)))) {
+        return res.status(400).json({
+          success: false,
+          error: 'Security violation: Launch arguments contain illegal control characters'
+        });
+      }
 
       try {
         const sanitizedArgs = Array.isArray(args) ? args.map((a) => String(a)) : [];

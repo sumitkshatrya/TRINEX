@@ -16,6 +16,11 @@ const RegisterUserSchema = z.object({
   role: z.enum(['admin', 'operator', 'viewer']).optional().default('operator')
 });
 
+const DiscoverProjectsSchema = z.object({
+  maxDepth: z.number().int().min(1).max(4).optional(),
+  deviceId: z.string().max(64).optional()
+});
+
 const LoginUserSchema = z.object({
   username: z.string().min(1).max(40),
   password: z.string().min(1).max(128)
@@ -97,6 +102,12 @@ export function createProjectsRouter(state: AppState): Router {
   router.post('/auth/register', validateBody(RegisterUserSchema), (req, res) => {
     try {
       const { username, password, role } = req.body;
+      if (role === 'admin' && !(req.auth?.authenticated && req.auth.role === 'admin')) {
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Admin privileges required to register an admin account'
+        });
+      }
       const created = state.tenantManager.registerUser(username, password, role);
       state.logAudit(created.user.userId, 'auth:register', created.user.username, 'LOW', 'SUCCESS');
       res.status(201).json({ success: true, ...created });
@@ -186,7 +197,7 @@ export function createProjectsRouter(state: AppState): Router {
     res.status(201).json({ success: true, ...reg });
   });
 
-  router.post('/devices/:id/heartbeat', validateParams(IdParamSchema), (req, res) => {
+  router.post('/devices/:id/heartbeat', requireRole('operator'), validateParams(IdParamSchema), (req, res) => {
     const userId = resolveUserId(req);
     const dev = state.tenantManager.heartbeatDevice(userId, String(req.params.id));
     if (!dev) {
@@ -216,8 +227,15 @@ export function createProjectsRouter(state: AppState): Router {
 
   router.post('/projects/discover', requireRole('operator'), async (req, res) => {
     const userId = resolveUserId(req);
+    const parsedBody = DiscoverProjectsSchema.safeParse(req.body && typeof req.body === 'object' ? req.body : {});
+    if (!parsedBody.success) {
+      return res.status(400).json({
+        success: false,
+        error: parsedBody.error.issues[0]?.message || 'Invalid project discovery parameters'
+      });
+    }
     try {
-      const deviceId = typeof req.body?.deviceId === 'string' ? req.body.deviceId : undefined;
+      const deviceId = parsedBody.data.deviceId;
       if (
         deviceId &&
         state.deviceRelayManager.getOnlineDevicesForUser(userId).some((d) => d.deviceId === deviceId)
@@ -229,7 +247,7 @@ export function createProjectsRouter(state: AppState): Router {
       }
 
       const projects = await state.tenantManager.discoverProjectsForUser(userId, {
-        maxDepth: typeof req.body?.maxDepth === 'number' ? req.body.maxDepth : 3
+        maxDepth: parsedBody.data.maxDepth ?? 3
       });
       state.logAudit(userId, 'projects:discover', userId, 'LOW', 'SUCCESS', { count: projects.length });
       res.json({ success: true, count: projects.length, projects });
@@ -420,11 +438,22 @@ export function createProjectsRouter(state: AppState): Router {
         return res.status(403).json({ success: false, error: 'Blocked by Emergency STOP' });
       }
 
-      const promptRecord = req.body.promptId
-        ? state.tenantManager.getPromptOwned(userId, req.body.promptId)
-        : null;
-      const isApproved = Boolean(req.body.approved) && (!promptRecord || promptRecord.approved);
-      if (!isApproved) {
+      if (req.body.promptId) {
+        const promptRecord = state.tenantManager.getPromptOwned(userId, req.body.promptId);
+        if (!promptRecord || promptRecord.projectId !== project.id) {
+          return res.status(404).json({
+            success: false,
+            error: 'Fixing prompt not found for current user and project.'
+          });
+        }
+        if (!promptRecord.approved) {
+          return res.status(403).json({
+            success: false,
+            error: 'Explicit human approval of the fixing prompt/plan is required before execution.'
+          });
+        }
+      }
+      if (!req.body.approved) {
         return res.status(403).json({
           success: false,
           error: 'Explicit human approval of the fixing prompt/plan is required before execution.'

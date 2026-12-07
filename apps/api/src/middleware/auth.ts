@@ -83,10 +83,10 @@ export function resolveAuthContext(req: Pick<Request, 'headers' | 'query'> | Inc
   context?: AuthContext;
   error?: string;
 } {
-  const adminToken =
-    process.env.TRINEX_API_TOKEN?.trim() || process.env.LOCAL_AGENT_AUTH_TOKEN?.trim() || '';
+  const adminToken = process.env.TRINEX_API_TOKEN?.trim() || '';
   const operatorToken = process.env.TRINEX_OPERATOR_TOKEN?.trim() || '';
   const viewerToken = process.env.TRINEX_VIEWER_TOKEN?.trim() || '';
+  const localAgentToken = process.env.LOCAL_AGENT_AUTH_TOKEN?.trim() || '';
 
   const provided = extractRequestToken(req);
 
@@ -110,6 +110,17 @@ export function resolveAuthContext(req: Pick<Request, 'headers' | 'query'> | Inc
           userId: 'operator',
           role: 'operator',
           method: 'bearer_token'
+        }
+      };
+    }
+    if (localAgentToken && safeTokenCompare(provided, localAgentToken)) {
+      return {
+        valid: true,
+        context: {
+          authenticated: true,
+          userId: 'local_agent',
+          role: 'operator',
+          method: 'device_token'
         }
       };
     }
@@ -163,10 +174,38 @@ export function resolveAuthContext(req: Pick<Request, 'headers' | 'query'> | Inc
   };
 }
 
-export function authenticateRequest(options: { allowPublicHealth?: boolean } = {}) {
+export function authenticateRequest(
+  options: { allowPublicHealth?: boolean; allowPublicAuth?: boolean } = {}
+) {
   const allowPublicHealth = options.allowPublicHealth ?? true;
+  const allowPublicAuth = options.allowPublicAuth ?? true;
   return (req: Request, res: Response, next: NextFunction): void => {
     if (allowPublicHealth && (req.path === '/health' || req.path.startsWith('/health/'))) {
+      return next();
+    }
+
+    if (allowPublicAuth && (req.path === '/auth/login' || req.path === '/auth/register')) {
+      const provided = extractRequestToken(req);
+      if (provided) {
+        const result = resolveAuthContext(req);
+        if (!result.valid || !result.context) {
+          res.status(401).json({
+            success: false,
+            error: result.error || 'Unauthorized',
+            requestId: req.id,
+            timestamp: new Date().toISOString()
+          });
+          return;
+        }
+        req.auth = result.context;
+      } else {
+        req.auth = {
+          authenticated: false,
+          userId: 'anonymous',
+          role: 'viewer',
+          method: 'local_dev_bypass'
+        };
+      }
       return next();
     }
 

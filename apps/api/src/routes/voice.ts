@@ -17,6 +17,7 @@ import {
 } from '@deskpilot/shared-types';
 import { AppState } from '../state.js';
 import { validateBody } from '../middleware/validation.js';
+import { requireRole } from '../middleware/auth.js';
 
 export { normalizeAudioMimeType };
 
@@ -87,11 +88,14 @@ const VoiceTranscribeSchema = z.object({
 });
 
 function resolveUserId(req: any): string {
+  if (req.auth?.authenticated && req.auth.role !== 'admin' && req.auth.userId) {
+    return req.auth.userId;
+  }
   const fromBody = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
   const fromQuery = typeof req.query?.userId === 'string' ? req.query.userId.trim() : '';
   const fromHeader =
     typeof req.headers?.['x-user-id'] === 'string' ? req.headers['x-user-id'].trim() : '';
-  const candidate = fromBody || fromQuery || fromHeader || 'default';
+  const candidate = fromBody || fromQuery || fromHeader || req.auth?.userId || 'default';
   if (
     candidate === '__proto__' ||
     candidate === 'constructor' ||
@@ -216,12 +220,12 @@ export function createVoiceRouter(state: AppState): Router {
   });
 
   // Update persisted user voice preference (cancels active audio if voice switched or muted)
-  router.put('/voice/config', validateBody(VoiceConfigUpdateSchema), (req, res) => {
+  router.put('/voice/config', requireRole('operator'), validateBody(VoiceConfigUpdateSchema), (req, res) => {
     const userId = resolveUserId(req);
     const updated = state.voiceSessionManager.updateConfig(userId, req.body);
     const catalog = state.voiceSessionManager.getEnvironmentVoiceCapability();
 
-    state.logAudit('user', 'voice:config_update', userId, 'LOW', 'SUCCESS', {
+    state.logAudit(req.auth?.userId || userId, 'voice:config_update', userId, 'LOW', 'SUCCESS', {
       selectedVoice: updated.selectedVoice,
       voiceProvider: updated.voiceProvider,
       isMuted: updated.isMuted
@@ -237,6 +241,7 @@ export function createVoiceRouter(state: AppState): Router {
   // Explicit voice selection endpoint (Female or TRINEX)
   router.post(
     '/voice/select',
+    requireRole('operator'),
     validateBody(
       z.object({
         userId: z.string().min(1).optional(),
@@ -271,7 +276,7 @@ export function createVoiceRouter(state: AppState): Router {
   );
 
   // Stop active backend TTS playback immediately
-  router.post('/voice/stop', validateBody(VoiceStopSchema), (req, res) => {
+  router.post('/voice/stop', requireRole('operator'), validateBody(VoiceStopSchema), (req, res) => {
     const userId = resolveUserId(req);
     const result = state.voiceSessionManager.stopSession(
       userId,
@@ -286,7 +291,7 @@ export function createVoiceRouter(state: AppState): Router {
   });
 
   // Text-To-Speech (Single active session, strict voice isolation, cloud or verified SAPI fallback)
-  router.post('/voice/speak', validateBody(VoiceSpeakSchema), async (req, res) => {
+  router.post('/voice/speak', requireRole('operator'), validateBody(VoiceSpeakSchema), async (req, res) => {
     const userId = resolveUserId(req);
     const { text, language = 'en', voice, provider, sessionId } = req.body;
 
@@ -311,7 +316,7 @@ export function createVoiceRouter(state: AppState): Router {
   });
 
   // Audio stream transcription endpoint with independent per-provider timeouts & client-disconnect cancellation
-  router.post('/voice/transcribe-audio', validateBody(VoiceTranscribeAudioSchema), async (req, res) => {
+  router.post('/voice/transcribe-audio', requireRole('operator'), validateBody(VoiceTranscribeAudioSchema), async (req, res) => {
     const clientAbort = new AbortController();
     const onDisconnect = () => {
       if (!res.writableEnded && !clientAbort.signal.aborted) {

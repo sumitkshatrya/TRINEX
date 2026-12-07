@@ -1,11 +1,35 @@
-import { spawn, exec, execFile } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import { WindowsProcessManager } from './process-manager.js';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+
+function runEncodedPowerShell(psScript: string, timeoutMs = 8000): Promise<{ stdout: string; stderr: string }> {
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { timeout: timeoutMs, windowsHide: true }
+  );
+}
+
+async function startProcessViaPowerShell(filePath: string, args: string[] = []): Promise<void> {
+  const pathB64 = Buffer.from(filePath, 'utf8').toString('base64');
+  const argsJsonB64 = Buffer.from(JSON.stringify(args), 'utf8').toString('base64');
+  const psScript = `
+$target = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${pathB64}'))
+$argsJson = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${argsJsonB64}'))
+$argList = @(ConvertFrom-Json $argsJson)
+if ($argList.Count -gt 0) {
+  Start-Process -FilePath $target -ArgumentList $argList -ErrorAction SilentlyContinue
+} else {
+  Start-Process -FilePath $target -ErrorAction SilentlyContinue
+}
+`;
+  await runEncodedPowerShell(psScript);
+}
 
 export interface ClientAction {
   type: 'open_url';
@@ -87,8 +111,7 @@ export class WindowsLauncher {
           });
           child.unref();
         } catch {
-          const escapedUrl = sanitizedPath.replace(/'/g, "''");
-          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedUrl}' -ErrorAction SilentlyContinue"`);
+          await startProcessViaPowerShell(sanitizedPath);
         }
         return {
           success: true,
@@ -192,8 +215,12 @@ export class WindowsLauncher {
 
     if (ext === '.lnk') {
       try {
-        const psResolve = `(New-Object -ComObject WScript.Shell).CreateShortcut('${sanitizedPath.replace(/'/g, "''")}').TargetPath`;
-        const { stdout } = await execAsync(`powershell -NoProfile -Command "${psResolve}"`);
+        const lnkB64 = Buffer.from(sanitizedPath, 'utf8').toString('base64');
+        const psResolve = `
+$lnk = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${lnkB64}'))
+(New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+`;
+        const { stdout } = await runEncodedPowerShell(psResolve, 5000);
         const resolved = stdout.trim();
         if (resolved && fs.existsSync(resolved)) {
           targetToSpawn = resolved;
@@ -226,8 +253,7 @@ export class WindowsLauncher {
           };
         }
         try {
-          const escapedWebUrl = webUrl.replace(/'/g, "''");
-          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedWebUrl}' -ErrorAction SilentlyContinue"`);
+          await startProcessViaPowerShell(webUrl);
           return {
             success: true,
             executablePath: webUrl,
@@ -274,8 +300,9 @@ export class WindowsLauncher {
         ? 'D:\\DESKPILOT AI'
         : process.cwd();
 
-    const sanitizedArgs = args.map((arg) => (arg === '.' ? workspaceRoot : arg));
-    const argParam = sanitizedArgs.length > 0 ? `-ArgumentList @(${sanitizedArgs.map((a) => `'${a.replace(/'/g, "''")}'`).join(', ')})` : '';
+    const sanitizedArgs = args
+      .map((arg) => (arg === '.' ? workspaceRoot : String(arg)))
+      .filter((arg) => !/[\r\n\0\x00-\x1f]/.test(arg));
 
     // 6. Safe Process Spawning with Shell Fallback
     try {
@@ -292,8 +319,7 @@ export class WindowsLauncher {
       } else if (targetToSpawn.toLowerCase().includes('\\system32\\')) {
         // System32 protected binaries (e.g. voiceaccess.exe, taskmgr.exe, notepad.exe) require ShellExecute
         try {
-          const escapedPath = targetToSpawn.replace(/'/g, "''");
-          await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
+          await startProcessViaPowerShell(targetToSpawn, sanitizedArgs);
         } catch (shellErr: any) {
           console.warn('[WindowsLauncher] ShellExecute notice for system32 binary:', shellErr.message);
         }
@@ -310,8 +336,7 @@ export class WindowsLauncher {
         child.on('error', async (err: any) => {
           console.warn(`[WindowsLauncher] Direct spawn for ${targetToSpawn} notice: '${err.code || err.message}'. Falling back to ShellExecute.`);
           try {
-            const escapedPath = targetToSpawn.replace(/'/g, "''");
-            await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
+            await startProcessViaPowerShell(targetToSpawn, sanitizedArgs);
           } catch (fallbackErr: any) {
             console.warn('[WindowsLauncher] ShellExecute fallback error:', fallbackErr.message);
           }
@@ -322,8 +347,7 @@ export class WindowsLauncher {
     } catch (err: any) {
       // Synchronous fallback
       try {
-        const escapedPath = targetToSpawn.replace(/'/g, "''");
-        await execAsync(`powershell -NoProfile -Command "Start-Process '${escapedPath}' ${argParam} -ErrorAction SilentlyContinue"`);
+        await startProcessViaPowerShell(targetToSpawn, sanitizedArgs);
       } catch (fallbackErr: any) {
         return {
           success: false,

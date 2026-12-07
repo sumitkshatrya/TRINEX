@@ -1,9 +1,17 @@
-import { exec, execFile } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { ProcessInfo } from '@deskpilot/shared-types';
 
-const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
+
+function runEncodedPowerShell(psScript: string, timeoutMs = 8000): Promise<{ stdout: string; stderr: string }> {
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    { timeout: timeoutMs, windowsHide: true }
+  );
+}
 
 export class WindowsProcessManager {
   public async listRunningProcesses(): Promise<ProcessInfo[]> {
@@ -41,7 +49,7 @@ export class WindowsProcessManager {
           ConvertTo-Json -Compress
       `;
 
-      const { stdout } = await execAsync(`powershell -NoProfile -Command "${psScript.replace(/\n/g, ' ')}"`);
+      const { stdout } = await runEncodedPowerShell(psScript, 8000);
       if (!stdout || stdout.trim() === '') return [];
 
       const raw = JSON.parse(stdout);
@@ -111,7 +119,11 @@ export class WindowsProcessManager {
       if (!safeName) continue;
 
       try {
-        const { stdout } = await execAsync(`tasklist /FI "IMAGENAME eq ${safeName}.exe" /FO CSV /NH`);
+        const { stdout } = await execFileAsync(
+          'tasklist.exe',
+          ['/FI', `IMAGENAME eq ${safeName}.exe`, '/FO', 'CSV', '/NH'],
+          { timeout: 3000, windowsHide: true }
+        );
         if (stdout && stdout.toLowerCase().includes(safeName.toLowerCase())) {
           // Parse CSV: "Code.exe","27364","Console","1","24,596 K"
           const match = stdout.match(/"([^"]+)","(\d+)"/);
@@ -134,8 +146,9 @@ export class WindowsProcessManager {
     if (safeCandidates.length > 0) {
       try {
         const namesArg = safeCandidates.map((n) => `'${n}'`).join(',');
-        const { stdout: psOut } = await execAsync(
-          `powershell -NoProfile -Command "Get-Process -Name ${namesArg} -ErrorAction SilentlyContinue | Select-Object -First 1 -Property Id,ProcessName | ConvertTo-Json -Compress"`
+        const { stdout: psOut } = await runEncodedPowerShell(
+          `Get-Process -Name ${namesArg} -ErrorAction SilentlyContinue | Select-Object -First 1 -Property Id,ProcessName | ConvertTo-Json -Compress`,
+          5000
         );
         if (psOut && psOut.trim()) {
           const parsed = JSON.parse(psOut);
@@ -175,7 +188,7 @@ export class WindowsProcessManager {
           [DeskPilot.Win32Utils]::SetForegroundWindow($p.MainWindowHandle)
         }
       `;
-      await execAsync(`powershell -NoProfile -Command "${psScript.replace(/\n/g, ' ')}"`);
+      await runEncodedPowerShell(psScript, 5000);
       return true;
     } catch {
       return false;
@@ -188,7 +201,7 @@ export class WindowsProcessManager {
       return false;
     }
     try {
-      await execAsync(`powershell -NoProfile -Command "Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue"`);
+      await runEncodedPowerShell(`Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue`, 5000);
       return true;
     } catch {
       return false;

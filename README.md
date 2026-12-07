@@ -101,9 +101,22 @@ npm run start:desktop
 # Typecheck test suite
 npm run lint
 
-# Run all unit and acceptance test suites
+# Run all unit, integration, regression, and acceptance test suites (92 tests across 20 suites)
 npm test
+
+# Run local HTTP load benchmark (requires compiled API build)
+npm run build && npx tsx scripts/load-test.ts
 ```
+
+---
+
+## Production Configuration & Security Hardening
+
+Before exposing `@deskpilot/api` beyond localhost:
+1. Set `AUTH_REQUIRED=true` and configure a high-entropy `TRINEX_API_TOKEN` (and optionally `LOCAL_AGENT_AUTH_TOKEN`, which grants least-privilege `operator` device scope rather than `admin`).
+2. Set `DATA_DIR` (e.g., `/app/apps/api/data` in Docker) so `PersistenceManager` stores `deskpilot-store.json` on your mounted persistent volume.
+3. Configure strict `ALLOWED_ORIGINS` for your frontend origin(s) and set `NODE_ENV=production`.
+4. See [DEPLOYMENT_GUIDE.md](DEPLOYMENT_GUIDE.md) and [SECURITY_AUDIT_REPORT.md](SECURITY_AUDIT_REPORT.md) for container, Render/Netlify, and scaling details.
 
 ---
 

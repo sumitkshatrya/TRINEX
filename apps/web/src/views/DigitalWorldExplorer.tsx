@@ -23,6 +23,7 @@ import {
   GeneratedFixingPrompt,
   WorkspaceRoot
 } from '@deskpilot/shared-types';
+import { apiFetch } from '../App';
 
 interface DigitalWorldExplorerProps {
   discoveredApps: DiscoveredApp[];
@@ -31,41 +32,6 @@ interface DigitalWorldExplorerProps {
   onRefreshApps: () => Promise<void>;
   onLaunchApp: (appName: string) => Promise<void>;
   executionMode?: 'local_desktop' | 'cloud_global';
-}
-
-function getExplorerApiBase(): string {
-  try {
-    const custom = window.localStorage?.getItem('trinex_api_base')?.trim();
-    if (custom) return custom.replace(/\/+$/, '');
-  } catch {}
-  try {
-    const envBase = (import.meta as any).env?.VITE_API_BASE;
-    if (envBase && /^https?:\/\/.+/i.test(String(envBase))) {
-      return String(envBase).trim().replace(/\/+$/, '');
-    }
-  } catch {}
-  if (
-    typeof window !== 'undefined' &&
-    (window.location.protocol === 'file:' ||
-      window.location.port === '5173' ||
-      window.location.hostname === 'localhost' ||
-      window.location.hostname === '127.0.0.1')
-  ) {
-    return 'http://localhost:4000';
-  }
-  return '';
-}
-
-async function explorerFetch(path: string, init: RequestInit = {}) {
-  const base = getExplorerApiBase();
-  const headers = new Headers(init.headers || {});
-  try {
-    const token = window.localStorage?.getItem('trinex_api_token')?.trim();
-    if (token && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${token}`);
-    }
-  } catch {}
-  return fetch(`${base}${path}`, { ...init, headers });
 }
 
 export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
@@ -94,9 +60,9 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
   const loadEngineeringData = useCallback(async () => {
     try {
       const [wsRes, projRes, ideRes] = await Promise.all([
-        explorerFetch('/api/v1/workspaces'),
-        explorerFetch('/api/v1/projects'),
-        explorerFetch('/api/v1/ides')
+        apiFetch('/api/v1/workspaces'),
+        apiFetch('/api/v1/projects'),
+        apiFetch('/api/v1/ides')
       ]);
       const wsJson = await wsRes.json().catch(() => null);
       const projJson = await projRes.json().catch(() => null);
@@ -117,7 +83,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
     setIsEngBusy(true);
     setEngStatus(null);
     try {
-      const wsRes = await explorerFetch('/api/v1/workspaces', {
+      const wsRes = await apiFetch('/api/v1/workspaces', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path: clean })
@@ -128,7 +94,11 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
         return;
       }
       setNewWorkspacePath('');
-      const discRes = await explorerFetch('/api/v1/projects/discover', { method: 'POST' });
+      const discRes = await apiFetch('/api/v1/projects/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
       const discData = await discRes.json();
       if (discData.success) {
         setProjects(discData.projects || []);
@@ -146,7 +116,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
     setIsEngBusy(true);
     setEngStatus(null);
     try {
-      const res = await explorerFetch(`/api/v1/projects/${proj.id}/open`, {
+      const res = await apiFetch(`/api/v1/projects/${proj.id}/open`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ideQuery: selectedIdeId || proj.preferredIdeId })
@@ -167,7 +137,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
     setIsEngBusy(true);
     setEngStatus(null);
     try {
-      const res = await explorerFetch(`/api/v1/projects/${proj.id}/analyze`, { method: 'POST' });
+      const res = await apiFetch(`/api/v1/projects/${proj.id}/analyze`, { method: 'POST' });
       const data = await res.json();
       if (data.success && data.report) {
         setActiveReport(data.report);
@@ -185,7 +155,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
     setIsEngBusy(true);
     setEngStatus(null);
     try {
-      const res = await explorerFetch(`/api/v1/projects/${proj.id}/prompt`, {
+      const res = await apiFetch(`/api/v1/projects/${proj.id}/prompt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ saveToProject: true })
@@ -211,7 +181,7 @@ export const DigitalWorldExplorer: React.FC<DigitalWorldExplorerProps> = ({
     setIsEngBusy(true);
     setEngStatus(null);
     try {
-      const res = await explorerFetch(`/api/v1/projects/${proj.id}/test`, { method: 'POST' });
+      const res = await apiFetch(`/api/v1/projects/${proj.id}/test`, { method: 'POST' });
       const data = await res.json();
       const r = data.result;
       setEngStatus(

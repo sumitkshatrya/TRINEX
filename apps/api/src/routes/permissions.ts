@@ -48,7 +48,7 @@ export function createPermissionsRouter(state: AppState): Router {
       }
     }
 
-    state.logAudit('user', 'security:emergency_stop', 'system:all', 'CRITICAL', 'INTERCEPTED', {
+    state.logAudit(req.auth?.userId || 'user', 'security:emergency_stop', 'system:all', 'CRITICAL', 'INTERCEPTED', {
       reason: reason || 'User invoked Emergency STOP'
     });
 
@@ -62,7 +62,7 @@ export function createPermissionsRouter(state: AppState): Router {
   // Emergency STOP reset
   router.post('/permissions/emergency-stop/reset', requireRole('admin'), (req, res) => {
     state.permissionEngine.resetEmergencyStop();
-    state.logAudit('user', 'security:emergency_stop_reset', 'system:all', 'HIGH', 'SUCCESS');
+    state.logAudit(req.auth?.userId || 'user', 'security:emergency_stop_reset', 'system:all', 'HIGH', 'SUCCESS');
     res.json({
       success: true,
       message: 'Emergency STOP cleared. System resumed normal operation.',
@@ -81,7 +81,7 @@ export function createPermissionsRouter(state: AppState): Router {
     }
 
     state.persistence.savePreAuthorizedScopes(state.permissionEngine.getPreAuthorizedScopes());
-    state.logAudit('user', enabled ? 'permission:grant' : 'permission:revoke', scope, 'MEDIUM', 'SUCCESS');
+    state.logAudit(req.auth?.userId || 'user', enabled ? 'permission:grant' : 'permission:revoke', scope, 'MEDIUM', 'SUCCESS');
     res.json({
       success: true,
       preAuthorizedScopes: state.permissionEngine.getPreAuthorizedScopes()

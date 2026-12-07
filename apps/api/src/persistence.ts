@@ -157,7 +157,7 @@ export class PersistenceManager {
   private currentData: StorageData;
 
   constructor(customDir?: string) {
-    this.dataDir = customDir || path.resolve(process.cwd(), 'data');
+    this.dataDir = customDir || (process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.resolve(process.cwd(), 'data'));
     this.filePath = path.join(this.dataDir, 'deskpilot-store.json');
     this.ensureDirectory();
     this.cleanupStaleTempFiles();
@@ -282,7 +282,9 @@ export class PersistenceManager {
     try {
       if (this.isClosed) return;
       this.ensureDirectory();
-      const payload = JSON.stringify(this.currentData, null, 2);
+      const payload = process.env.NODE_ENV === 'production'
+        ? JSON.stringify(this.currentData)
+        : JSON.stringify(this.currentData, null, 2);
       await fs.promises.writeFile(tmpPath, payload, 'utf-8');
       if (this.isClosed) {
         await fs.promises.unlink(tmpPath).catch(() => {});
@@ -310,7 +312,10 @@ export class PersistenceManager {
     try {
       this.ensureDirectory();
       const tmpPath = `${this.filePath}.tmp.sync.${Date.now()}`;
-      fs.writeFileSync(tmpPath, JSON.stringify(this.currentData, null, 2), 'utf-8');
+      const syncPayload = process.env.NODE_ENV === 'production'
+        ? JSON.stringify(this.currentData)
+        : JSON.stringify(this.currentData, null, 2);
+      fs.writeFileSync(tmpPath, syncPayload, 'utf-8');
       fs.renameSync(tmpPath, this.filePath);
       this.hasPendingWrite = false;
     } catch (err: any) {

@@ -39,7 +39,7 @@ export function createMissionsRouter(state: AppState): Router {
     const actor = req.auth?.userId || 'user';
 
     try {
-      const draft = await planner.plan(prompt);
+      const draft = await planner.plan(prompt, actor);
       const mission = state.missionEngine.createMission(
         prompt,
         draft.interpretedIntent,
