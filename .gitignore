@@ -54,3 +54,8 @@ data/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local environment configuration
+.env.*
+!.env.example
+!.env.*.example
